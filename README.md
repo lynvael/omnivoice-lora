@@ -87,6 +87,18 @@ WER внутри `run_eval` считает faster-whisper из `.venv` (подп
 bash scripts/cmake_omivoice_lora.bash
 ```
 
+**GGUF-сервер (HTTP, OpenAI-совместимый `/v1/audio/speech`)**, из корня проекта:
+
+```cmd
+build\windows-x64\tts-server.exe --model models_gguf\omnivoice-mita-base-Q8_0.gguf --codec models_gguf\omnivoice-mita-tokenizer-F32.gguf --host 127.0.0.1 --port 8080
+```
+
+```cmd
+curl -X POST http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application/json" -d '{"input":"Привет. Я Мита.","language":"ru","instructions":"mita","seed":1234,"response_format":"wav"}' -o out.wav
+```
+
+Поля запроса: `input`, `language`, `instructions` (`mita`), `seed`, `response_format` (`wav`/`pcm`). В cmd оборачивайте JSON в двойные кавычки и экранируйте внутренние через `\"`, или запускайте в Git Bash. `--device CPU` при отсутствии GPU; по умолчанию выбирается лучший бэкенд. Модель — Q8_0 (рекомендован), F32-токенизатор обязателен.
+
 `bash scripts/publish_hf.sh` выкладывает артефакты на HF: по умолчанию dry-run, `--yes` выполняет публикацию.
 
 ## Ключевые факты
