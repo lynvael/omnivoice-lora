@@ -195,7 +195,7 @@ def convert_base(model_dir: Path, out_path: Path, force: bool) -> dict:
 
     # tensors: source dtype passthrough; skip codebook_layer_offsets (upstream does too)
     meta, hdr_size = read_sf_header(sf_path)
-    sf_meta = sf_metadata(sf_path)
+    sf_metadata(sf_path)
     n_tensors = n_bytes = n_skip = 0
     dtypes = {}
     for name in sorted(meta.keys()):
@@ -344,7 +344,7 @@ def inspect(out_dir: Path) -> dict:
         r = gguf.GGUFReader(str(p))
         f = r.fields
 
-        def fget(key):
+        def fget(key, f=f):
             return f[key].contents() if key in f else "<absent>"
 
         print(f"\n=== {name} ({p.stat().st_size:,} B) ===")

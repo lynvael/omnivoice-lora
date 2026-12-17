@@ -15,7 +15,7 @@ import random
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -45,7 +45,10 @@ def verify_frozen(phrases_path: Path, allow_drift: bool) -> None:
     sha = hashlib.sha256(phrases_path.read_bytes()).hexdigest()
     if sha != frozen["phrases_sha256"]:
         if allow_drift:
-            print(f"[warn] phrases drifted (sha256 {sha[:12]}... != frozen {frozen['phrases_sha256'][:12]}...); --allow-drift set")
+            print(
+                f"[warn] phrases drifted (sha256 {sha[:12]}... != frozen "
+                f"{frozen['phrases_sha256'][:12]}...); --allow-drift set"
+            )
         else:
             sys.exit(
                 f"phrases file drifted from frozen set: sha256 {sha} != {frozen['phrases_sha256']}. "
@@ -66,7 +69,11 @@ def build_refs(out_path: Path, force: bool = False) -> dict:
     """Deterministically sample the frozen 60 clips from the finetune train manifest."""
     if out_path.exists() and not force:
         sys.exit(f"refusing to overwrite frozen reference set {out_path} (pass --force)")
-    rows = [json.loads(l) for l in FINETUNE_MANIFEST.read_text(encoding="utf-8").splitlines() if l.strip()]
+    rows = [
+        json.loads(line)
+        for line in FINETUNE_MANIFEST.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
     rows.sort(key=lambda r: r["audio_path"])  # order matters: sampled after sorting
     picked = random.Random(REF_SEED).sample(rows, N_REFS)
     refs = []
@@ -77,7 +84,7 @@ def build_refs(out_path: Path, force: bool = False) -> dict:
         refs.append(dict(id=r["id"], audio_path=r["audio_path"], duration_s=round(ffprobe_duration(str(p)), 3)))
     refs.sort(key=lambda r: r["id"])
     doc = {
-        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "created": datetime.now(UTC).isoformat(timespec="seconds"),
         "source": str(FINETUNE_MANIFEST.relative_to(ROOT)),
         "selection": {
             "n": N_REFS,
@@ -100,7 +107,7 @@ def refs_sha256(refs: list[dict]) -> str:
         if not p.is_file():
             sys.exit(f"reference audio missing: {p}")
         fsha = hashlib.sha256(p.read_bytes()).hexdigest()
-        h.update(f"{r['audio_path']}\n{fsha}\n".encode("utf-8"))
+        h.update(f"{r['audio_path']}\n{fsha}\n".encode())
     return h.hexdigest()
 
 
@@ -120,14 +127,16 @@ def _ensure_hubconf(eval_models_dir: Path) -> None:
 def load_sv_model(eval_models_dir: Path, device: str):
     """Load the upstream ECAPA-TDNN/WavLM embedding model (SimUnavailableError on failure)."""
     import torch
-
     from omnivoice.eval.models.ecapa_tdnn_wavlm import ECAPA_TDNN_WAVLM
 
     sv_path = eval_models_dir / SV_WEIGHTS
     ssl_dir = eval_models_dir / SSL_DIR
     for p in (sv_path, ssl_dir / "wavlm_large.pt"):
         if not p.is_file():
-            raise SimUnavailableError(f"eval model weights missing: {p} (run the k2-fsa/TTS_eval_models download first)")
+            raise SimUnavailableError(
+                f"eval model weights missing: {p} "
+                "(run the k2-fsa/TTS_eval_models download first)"
+            )
     _ensure_hubconf(eval_models_dir)
     try:
         model = ECAPA_TDNN_WAVLM(
@@ -175,7 +184,6 @@ def compute(
     """Score variant clips (exact phrase ids) against the frozen 60-ref anchor."""
     import numpy as np
     import torch
-
     from omnivoice.eval.utils import load_eval_waveform
 
     refs_path_p = Path(refs_path or REFS_PATH)
@@ -188,7 +196,11 @@ def compute(
     refs_doc = json.loads(refs_path_p.read_text(encoding="utf-8"))
     refs = refs_doc["refs"]
 
-    rows = [json.loads(l) for l in phrases_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    rows = [
+        json.loads(line)
+        for line in phrases_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
     if limit > 0:
         rows = rows[:limit]
     phrase_ids = [r["id"] for r in rows]
@@ -223,10 +235,12 @@ def compute(
         "p90": float(np.percentile(loo_max.cpu().numpy(), 90)),
     }
     print(
-        f"centroid: n={len(refs)}  ceiling mean={ceiling_c['mean']:.4f}  p10={ceiling_c['p10']:.4f}  p90={ceiling_c['p90']:.4f}"
+        f"centroid: n={len(refs)}  ceiling mean={ceiling_c['mean']:.4f}  "
+        f"p10={ceiling_c['p10']:.4f}  p90={ceiling_c['p90']:.4f}"
     )
     print(
-        f"best(refs): n={len(refs)}  ceiling mean={ceiling_b['mean']:.4f}  p10={ceiling_b['p10']:.4f}  p90={ceiling_b['p90']:.4f}"
+        f"best(refs): n={len(refs)}  ceiling mean={ceiling_b['mean']:.4f}  "
+        f"p10={ceiling_b['p10']:.4f}  p90={ceiling_b['p90']:.4f}"
     )
 
     per_phrase = []

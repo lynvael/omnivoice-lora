@@ -37,7 +37,8 @@ PLAYER_REPLACEMENT = "игрок"
 COMMENT_DELIMITER = " // "  # trailing inline annotation marker in text lines
 NOT_TAG = "[not]"  # "unvoiced" tag, not a speaker
 
-# Corpus frequency gap: real non-Mita speakers appear 71+ times as markers, look-alike stage directions <=3; 5 sits in between.
+# Corpus frequency gap: real non-Mita speakers appear 71+ times as markers,
+# look-alike stage directions <=3; 5 sits in between.
 MIN_SPEAKER_COUNT = 5
 
 # ---------------------------------------------------------------------------
@@ -228,7 +229,7 @@ def probe_durations(paths: list[Path]) -> dict[Path, float | None]:
     """Probe many files concurrently (sequential ffprobe is too slow)."""
     durations: dict[Path, float | None] = {}
     with ThreadPoolExecutor(max_workers=FFPROBE_WORKERS) as pool:
-        for path, dur in zip(paths, pool.map(probe_duration, paths)):
+        for path, dur in zip(paths, pool.map(probe_duration, paths), strict=False):
             durations[path] = dur
     return durations
 
@@ -586,7 +587,7 @@ def write_reports(
     md.append("- Transcript scope: only `LocationDialogue <X>.txt` files are copied "
               "(the other .txt files under Languages/Russian are UI strings, not "
               "voiced dialogue).")
-    md.append(f"- Empty source category skipped: "
+    md.append("- Empty source category skipped: "
               + (", ".join(report["empty_categories"]) or "none")
               + " (directory exists but contains no ogg files).")
     md.append("- Source transcripts are UTF-8 **without** BOM (CRLF); read with "
@@ -697,7 +698,7 @@ def main() -> int:
         for ln in lines:
             if ln.kind == "text" and ln.annotation is not None:
                 annotation_stats["annotated"] += 1
-    for name, lines in raw_lines.items():
+    for _name, lines in raw_lines.items():
         for ln in lines:
             if ln.kind == "text" and ln.annotation is not None:
                 ann_speaker, _ = extract_speaker(ln.annotation)

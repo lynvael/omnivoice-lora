@@ -116,7 +116,8 @@ def write_jsonl(path: Path, rows: list[dict]) -> None:
 
 
 def main() -> None:
-    # Windows consoles default to legacy code pages (e.g. cp1251) that cannot encode the ∩/Σ/∅ symbols used below; force UTF-8.
+    # Windows consoles default to legacy code pages (e.g. cp1251) that cannot
+    # encode the ∩/Σ/∅ symbols used below; force UTF-8.
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
@@ -187,7 +188,7 @@ def main() -> None:
           f"(expect {EXPECTED['reason_counts']})")
 
     print("== text ==")
-    for r, m in step3:
+    for _r, m in step3:
         tf = m.get("text_final")
         if not isinstance(tf, str) or not tf.strip():
             fail(f"missing/empty text_final for {m['id']}")
@@ -238,7 +239,7 @@ def main() -> None:
     check(all(s["text"].strip() for s in selected),
           f"chosen text non-empty on all {len(selected)} selected rows")
     # Emitted text must come from the chosen source, never from text_stt (QC signal only).
-    bad_stt = [s["id"] for s, (r, m) in zip(selected, step3)
+    bad_stt = [s["id"] for s, (r, m) in zip(selected, step3, strict=False)
                if s["text"] not in (r["text"], m["text_final"].strip())]
     check(not bad_stt,
           f"emitted text sourced from manifest/final only, never text_stt "
@@ -328,9 +329,9 @@ def main() -> None:
     rem = DEV_SIZE - len(dev)
     order = sorted(
         (label for label, _, _ in BUCKETS),
-        key=lambda l: (DEV_SIZE * sum(1 for s in unique_rows
-                                      if bucket_of(s["duration_s"]) == l)
-                       / len(unique_rows) - bucket_alloc[l]),
+        key=lambda bucket: (DEV_SIZE * sum(1 for s in unique_rows
+                                           if bucket_of(s["duration_s"]) == bucket)
+                            / len(unique_rows) - bucket_alloc[bucket]),
         reverse=True,
     )
     dev_ids = {s["id"] for s in dev}
@@ -348,9 +349,9 @@ def main() -> None:
         bucket_alloc[label] += 1
     for label, _, _ in BUCKETS:
         while bucket_alloc[label] < DEV_MIN_PER_BUCKET:
-            donor = max((l for l, _, _ in BUCKETS
-                         if bucket_alloc[l] > DEV_MIN_PER_BUCKET),
-                        key=lambda l: bucket_alloc[l])
+            donor = max((donor_label for donor_label, _, _ in BUCKETS
+                         if bucket_alloc[donor_label] > DEV_MIN_PER_BUCKET),
+                        key=lambda donor_label: bucket_alloc[donor_label])
             moved = next(s for s in dev
                          if bucket_of(s["duration_s"]) == donor)
             dev.remove(moved)
@@ -457,9 +458,9 @@ def main() -> None:
     lines = []
     lines.append("# Finetune build report")
     lines.append("")
-    lines.append(f"Filter: `character == \"mita\" AND status == \"match\"` "
-                 f"(subtitle's normalized words identical to an independent "
-                 f"Whisper transcription of the audio).")
+    lines.append("Filter: `character == \"mita\" AND status == \"match\"` "
+                 "(subtitle's normalized words identical to an independent "
+                 "Whisper transcription of the audio).")
     lines.append("")
     lines.append("## Funnel")
     lines.append("")
@@ -508,7 +509,7 @@ def main() -> None:
     for s in sorted(selected, key=lambda s: -s["duration_s"])[:10]:
         lines.append(f"- {s['id']}: {s['duration_s']:.2f}s")
     lines.append("")
-    lines.append(f"## Duplicate texts")
+    lines.append("## Duplicate texts")
     lines.append("")
     lines.append(f"{len(dup_texts)} normalized texts occur more than once; "
                  f"all {dup_rows} of their rows were kept in train, dev takes "
@@ -532,7 +533,7 @@ def main() -> None:
     lines.append("")
     (OUT_DIR / "build_report.md").write_bytes(
         ("\n".join(lines) + "\n").encode("utf-8"))
-    print(f"  wrote build_report.md")
+    print("  wrote build_report.md")
 
     print("== done ==")
     print(f"funnel: {len(step1)} -> {len(step3)} -> "

@@ -10,7 +10,8 @@ import os
 import shutil
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from importlib.metadata import version
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -135,7 +136,7 @@ def preflight(args) -> dict:
         import torch
 
         have_torch = True
-        py_detail = f"{sys.executable} (torch {torch.__version__}, safetensors {getattr(safetensors, '__version__')})"
+        py_detail = f"{sys.executable} (torch {torch.__version__}, safetensors {version('safetensors')})"
     except Exception as e:  # pragma: no cover - wrong interpreter
         have_torch = False
         py_detail = f"{sys.executable}: {type(e).__name__}: {e}"
@@ -326,14 +327,14 @@ def rewrite_config(src_cfg: Path, dst_cfg: Path) -> dict:
     if len(old_lines) != len(new_lines):
         die(f"config.json: rewriting changed the line count {len(old_lines)} -> {len(new_lines)}")
     changed = [(i + 1, o.strip(), n.strip())
-               for i, (o, n) in enumerate(zip(old_lines, new_lines)) if o != n]
+               for i, (o, n) in enumerate(zip(old_lines, new_lines, strict=False)) if o != n]
     if len(changed) != 2 or any(n != '"dtype": "float16",' for _, _, n in changed):
         die(f"config.json: expected exactly 2 dtype edits, got {changed}")
     # output must be the source with exactly the 2 dtype values replaced
     want = raw.replace(b'"dtype": "float32"', b'"dtype": "float16"')
     if dst_cfg.read_bytes() != want:
         die("config.json: output is not the source with exactly the 2 dtype values replaced")
-    print(f"  [config] 2 lines changed: " + "; ".join(f"{i}:{o} -> {n}" for i, o, n in changed)
+    print("  [config] 2 lines changed: " + "; ".join(f"{i}:{o} -> {n}" for i, o, n in changed)
           + f" ({len(raw):,} B -> {len(want):,} B, newline={newline!r})")
     return {"changed_lines": changed, "src_bytes": len(raw), "dst_bytes": len(want)}
 
@@ -345,7 +346,7 @@ def write_marker(dst: Path, src: Path, audio: dict) -> None:
     doc = {
         "format_version": 1,
         "kind": "higgs_audio_v2_tokenizer_decode_only",
-        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "created": datetime.now(UTC).isoformat(timespec="seconds"),
         "dst_sha256": sha256_file(dst_w),
         "dst_bytes": dst_w.stat().st_size,
         "source": {
@@ -399,7 +400,7 @@ def write_compact_meta(dst: Path, src: Path) -> dict:
 
     doc = {
         "format_version": 1,
-        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "created": datetime.now(UTC).isoformat(timespec="seconds"),
         "tool": "mita.model.build_compact_model",
         "built_from": {
             LLM_WEIGHTS: entry(src / LLM_WEIGHTS),
@@ -619,7 +620,8 @@ def verify(src: Path, dst: Path, ctx: dict | None = None) -> dict:
                 q *= int(s)
             dropped_params += q
     check("audio param counts as recorded", dropped_params == REF_AUDIO_DROP_PARAMS,
-          f"dropped {dropped_params:,} (ref {REF_AUDIO_DROP_PARAMS:,}), kept {params:,} (ref {REF_AUDIO_KEEP_PARAMS:,})")
+          f"dropped {dropped_params:,} (ref {REF_AUDIO_DROP_PARAMS:,}), "
+          f"kept {params:,} (ref {REF_AUDIO_KEEP_PARAMS:,})")
 
     # 8b. S4: actually run decode() on both tokenizers (independent of the key sets)
     marker = json.loads((dst / DECODE_MARKER).read_text(encoding="utf-8"))

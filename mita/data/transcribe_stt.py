@@ -7,6 +7,7 @@ import os
 import sys
 import time
 from pathlib import Path
+
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,7 +42,7 @@ def main():
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--device", default="cuda", choices=["cuda", "cpu"])
     args = ap.parse_args()
-    done = {json.loads(l)["id"] for l in open(OUT, encoding="utf-8") if l.strip()} if OUT.exists() else set()
+    done = {json.loads(line)["id"] for line in open(OUT, encoding="utf-8") if line.strip()} if OUT.exists() else set()
     print(f"already done: {len(done)}")
 
     rows = select()
@@ -81,7 +82,8 @@ def main():
             out.flush()
             n += 1
             if n % PROGRESS_EVERY == 0:
-                print(f"{n}/{len(todo)}  {n / (time.time() - t0):.2f} items/s  eta {(len(todo) - n) / (n / (time.time() - t0)) / 60:.1f} min")
+                print(f"{n}/{len(todo)}  {n / (time.time() - t0):.2f} items/s"
+                      f"  eta {(len(todo) - n) / (n / (time.time() - t0)) / 60:.1f} min")
     print(f"done: {n} transcribed in {(time.time() - t0) / 60:.1f} min")
 
 if __name__ == "__main__":

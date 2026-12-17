@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -42,7 +42,7 @@ def sha256_file(p: Path) -> str:
 
 
 def read_phrases(path: Path, limit: int):
-    rows = [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     if limit > 0:
         rows = rows[:limit]
     for i, row in enumerate(rows):
@@ -194,7 +194,7 @@ def verify_existing(gen_meta: dict, audio_dir: Path, rows, base_gguf: Path, code
         die(f"--skip-render: base GGUF sha {m['base_sha256']} != current {sha256_file(base_gguf)} "
             "— the audio was rendered with a different artifact")
     if m.get("codec_sha256") and m["codec_sha256"] != sha256_file(codec_gguf):
-        die(f"--skip-render: codec GGUF sha mismatch — the audio was rendered with a different codec")
+        die("--skip-render: codec GGUF sha mismatch — the audio was rendered with a different codec")
 
 
 def adopt_wavs(src_dir: Path, audio_dir: Path, rows, phrases_path: Path, variant: str) -> dict:
@@ -442,7 +442,7 @@ def main() -> None:
     flags = [f"{p['id']}:{','.join(p['flags'])}" for p in gen_meta["per_phrase"] if p["flags"]]
     merged = {
         "variant": variant,
-        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "created": datetime.now(UTC).isoformat(timespec="seconds"),
         "instruct": gen_meta.get("instruct"),
         "model": gen_meta.get("model"),  # GGUF paths + sha256, or adopted provenance
         "seed": gen_meta.get("seed"),

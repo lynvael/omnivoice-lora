@@ -4,11 +4,9 @@ Usage: vendor\OmniVoice\.venv\Scripts\python.exe mita\data\tokenize_shards.py --
 """
 
 import argparse
-import hashlib
 import io
 import json
 import os
-import random
 import shutil
 import subprocess
 import sys
@@ -328,14 +326,16 @@ def verify(out_dir: Path, manifest_rows: list[dict], frame_rate: int) -> list[tu
         except (tarfile.TarError, EOFError, OSError) as e:
             problems.append(f"{Path(tar_path).name}: unreadable (shard {i}): {type(e).__name__}: {e}")
     results.append(("5 all shards: npy (8, N) int16, N==num_tokens, keys==jsonl ids, values in [0, 1024)",
-                    not problems, f"{checked} npy entries in {len(entries)} tars" + (f"; {problems[:3]}" if problems else "")))
+                    not problems, f"{checked} npy entries in {len(entries)} tars"
+                    + (f"; {problems[:3]}" if problems else "")))
 
     shard_dur = sum(r["audio_duration"] for r in shard_rows)
     manifest_dur = manifest_total_duration(manifest_rows)
     rel = abs(shard_dur - manifest_dur) / manifest_dur
     ok = rel <= 0.005
     results.append(("6 sum(audio_duration) within 0.5% of manifest",
-                    ok, f"shards {shard_dur / 60:.2f} min vs manifest {manifest_dur / 60:.2f} min (rel {rel * 100:.3f}%)"))
+                    ok, f"shards {shard_dur / 60:.2f} min vs manifest "
+                        f"{manifest_dur / 60:.2f} min (rel {rel * 100:.3f}%)"))
     return results
 
 
@@ -348,11 +348,10 @@ def run_calibration(out_dir: Path) -> None:
 
     os.environ["GOPEN_REWRITE"] = GOPEN_REWRITE  # wds.WebDataset reads the shard tars via gopen
     import torch
-    from transformers import AutoTokenizer
-
     from omnivoice.data.dataset import WebDatasetReader, webdataset_manifest_reader
     from omnivoice.data.processor import OmniVoiceSampleProcessor
     from omnivoice.models.omnivoice import _resolve_model_path
+    from transformers import AutoTokenizer
 
     tok_path = _resolve_model_path(TOKENIZER_REPO)
     tokenizer = AutoTokenizer.from_pretrained(tok_path)

@@ -17,13 +17,14 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from mita.train.merge_lora import MARKER  # noqa: E402
 from mita.runtime.runtime import (  # noqa: E402
     MODEL_NAME,
     free_model,
     load_model,
     patch_instruct,
 )
+from mita.train.merge_lora import MARKER  # noqa: E402
+
 
 class _Defaults(TypedDict):
     num_step: int

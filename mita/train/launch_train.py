@@ -20,6 +20,7 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from mita.data.tokenize_shards import GOPEN_REWRITE  # noqa: E402  single source of truth
+
 VENDOR = ROOT / "vendor" / "OmniVoice"
 VENV_PY = VENDOR / ".venv" / "Scripts" / "python.exe"
 ACCELERATE = VENDOR / ".venv" / "Scripts" / "accelerate.exe"
@@ -187,7 +188,7 @@ def make_resume_config(cfg_path: Path, ckpt: Path) -> Path:
     if not m:
         die(f"resume_from_checkpoint line not found in {cfg_path}")
     new_text = text[: m.start()] + f'"resume_from_checkpoint": {json.dumps(str(ckpt))}' + text[m.end():]
-    diffs = [i for i, (a, b) in enumerate(zip(text.splitlines(), new_text.splitlines())) if a != b]
+    diffs = [i for i, (a, b) in enumerate(zip(text.splitlines(), new_text.splitlines(), strict=False)) if a != b]
     if len(diffs) != 1:
         die(f"resume-config rewrite changed {len(diffs)} lines, expected exactly 1")
     a, b = json.loads(text), json.loads(new_text)
@@ -266,7 +267,7 @@ def main() -> None:
     cmd_path, log_path = build_cmd(mode_name, train_cfg, spec["out"])
     print(f"\n--- {cmd_path} ---")
     print(cmd_path.read_text(encoding="utf-8").rstrip())
-    print(f"-----------------------")
+    print("-----------------------")
 
     if not launch:
         print("DRY RUN: nothing launched. Re-run with --yes to launch.")

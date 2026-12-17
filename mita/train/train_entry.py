@@ -41,6 +41,7 @@ def main():
     train_main()
 
 
-# Mandatory for spawn: workers re-import this module as __mp_main__ to unpickle; without the guard they would recurse into main().
+# Mandatory for spawn: workers re-import this module as __mp_main__ to unpickle; without the guard
+# they would recurse into main().
 if __name__ == "__main__":
     main()

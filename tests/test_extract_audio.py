@@ -141,7 +141,7 @@ class TestParseTranscript(unittest.TestCase):
     def test_blank_lines_counted(self):
         lines = ea.parse_transcript("\n\n// Mita\nПривет\n\n// Player\nПривет, [player]\n")
         self.assertEqual(
-            [l.kind for l in lines],
+            [line.kind for line in lines],
             ["blank", "blank", "marker", "text", "blank", "marker", "text"],
         )
         # Parser keeps [player] intact; clean_text is applied later.
@@ -150,7 +150,7 @@ class TestParseTranscript(unittest.TestCase):
     def test_crlf_and_missing_trailing_newline(self):
         lines = ea.parse_transcript("a\r\nb")
         self.assertEqual(len(lines), 2)
-        self.assertEqual([l.line_no for l in lines], [1, 2])
+        self.assertEqual([line.line_no for line in lines], [1, 2])
 
     def test_inline_not_is_text(self):
         lines = ea.parse_transcript("Текст // [not]\n")
@@ -195,8 +195,8 @@ class TestResolveLines(unittest.TestCase):
         )
 
     def _texts(self, transcript: str):
-        return [l for l in ea.resolve_lines(ea.parse_transcript(transcript), self.known)
-                if l.kind == "text"]
+        return [line for line in ea.resolve_lines(ea.parse_transcript(transcript), self.known)
+                if line.kind == "text"]
 
     def test_marker_carry_forward(self):
         texts = self._texts("// Mita\nА\nБ\n")
@@ -239,7 +239,7 @@ class TestResolveLines(unittest.TestCase):
     def test_speaker_persists_until_next_marker(self):
         lines = ea.resolve_lines(ea.parse_transcript("// Mita\nА\nБ\n// Player\nВ\n"), self.known)
         self.assertEqual(
-            [l.speaker_raw for l in lines], ["Mita", "Mita", "Mita", "Player", "Player"]
+            [line.speaker_raw for line in lines], ["Mita", "Mita", "Mita", "Player", "Player"]
         )
 
 

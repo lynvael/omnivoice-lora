@@ -40,7 +40,8 @@ def _q(p) -> str:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--name", required=True, help="variant name, e.g. soup-2468 (becomes the dir name)")
-    ap.add_argument("--steps", required=True, type=int, nargs="+", help="checkpoint steps to average, e.g. 200 400 600 800")
+    ap.add_argument("--steps", required=True, type=int, nargs="+",
+                    help="checkpoint steps to average, e.g. 200 400 600 800")
     ap.add_argument("--run-dir", default=str(DEFAULT_RUN_DIR), help="training run dir containing checkpoint-<step>")
     ap.add_argument("--out", default=None, help="parent dir for soup adapters (default: <run-dir>\\soups)")
     ap.add_argument("--force", action="store_true", help="overwrite a non-empty output dir")
@@ -54,13 +55,16 @@ def main(argv=None) -> None:
     from safetensors.torch import load_file, save_file
 
     if not NAME_RE.match(args.name):
-        sys.exit(f"invalid --name {args.name!r}: must match {NAME_RE.pattern} (plain dir name, no spaces or separators)")
+        sys.exit(f"invalid --name {args.name!r}: must match {NAME_RE.pattern} "
+                 "(plain dir name, no spaces or separators)")
     if args.name.endswith("."):
-        sys.exit(f"invalid --name {args.name!r}: trailing '.' is stripped by Windows, so the dir name and soup_meta.json would disagree")
+        sys.exit(f"invalid --name {args.name!r}: trailing '.' is stripped by Windows, "
+                 "so the dir name and soup_meta.json would disagree")
     if RESERVED_NAME_RE.match(args.name):
         sys.exit(f"invalid --name {args.name!r}: Windows reserved device name")
     if args.name.startswith("checkpoint-"):
-        sys.exit(f"invalid --name {args.name!r}: must not start with 'checkpoint-' (collides with training checkpoint dirs)")
+        sys.exit(f"invalid --name {args.name!r}: must not start with 'checkpoint-' "
+                 "(collides with training checkpoint dirs)")
     if len(set(args.steps)) != len(args.steps):
         sys.exit(f"duplicate steps in {args.steps}")
     if len(args.steps) < 2:
@@ -153,7 +157,7 @@ def main(argv=None) -> None:
         weights.append(load_file(str(c / "adapter_model.safetensors")))
 
     ref_keys = list(weights[0].keys())
-    for c, w in zip(ckpts, weights):
+    for c, w in zip(ckpts, weights, strict=False):
         if set(w.keys()) != set(ref_keys):
             missing = sorted(set(ref_keys) - set(w.keys()))[:5]
             extra = sorted(set(w.keys()) - set(ref_keys))[:5]
@@ -189,7 +193,7 @@ def main(argv=None) -> None:
             ),
             5,
         )
-        for s, w in zip(args.steps, weights)
+        for s, w in zip(args.steps, weights, strict=False)
     }
 
     dest.mkdir(parents=True, exist_ok=True)

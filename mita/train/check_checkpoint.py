@@ -1,6 +1,7 @@
 r"""Check a LoRA checkpoint is usable (files, config match, weights hash) before spending GPU time.
 
-Usage: vendor\OmniVoice\.venv\Scripts\python.exe mita\train\check_checkpoint.py runs\mita_v1\checkpoint-600 [--render | --export DIR | --all RUN_DIR]
+Usage: vendor\OmniVoice\.venv\Scripts\python.exe mita\train\check_checkpoint.py
+       runs\mita_v1\checkpoint-600 [--render | --export DIR | --all RUN_DIR]
 """
 
 import argparse
@@ -71,8 +72,10 @@ def static_check(ckpt: Path) -> dict:
     pairs = [
         ("r", adapter_cfg.get("r"), train_cfg.get("lora_r")),
         ("lora_alpha", adapter_cfg.get("lora_alpha"), train_cfg.get("lora_alpha")),
-        ("target_modules", set(adapter_cfg.get("target_modules") or []), set(train_cfg.get("lora_target_modules") or [])),
-        ("modules_to_save", set(adapter_cfg.get("modules_to_save") or []), set(train_cfg.get("lora_modules_to_save") or [])),
+        ("target_modules",
+         set(adapter_cfg.get("target_modules") or []), set(train_cfg.get("lora_target_modules") or [])),
+        ("modules_to_save",
+         set(adapter_cfg.get("modules_to_save") or []), set(train_cfg.get("lora_modules_to_save") or [])),
     ]
     res["lora"] = {}
     for name, got, want in pairs:
@@ -106,7 +109,7 @@ def static_check(ckpt: Path) -> dict:
 def print_static(res: dict) -> None:
     ckpt = Path(res["ckpt"])
     print(f"=== check_checkpoint: {ckpt} ===")
-    print(f"  files: " + ", ".join(f"{n}={'yes' if (ckpt / n).is_file() else 'NO'}" for n in REQUIRED_FILES))
+    print("  files: " + ", ".join(f"{n}={'yes' if (ckpt / n).is_file() else 'NO'}" for n in REQUIRED_FILES))
     for name, d in res.get("lora", {}).items():
         print(f"  lora {name}: {'MATCH' if d['match'] else 'MISMATCH'} (adapter={d['got']!r} config={d['want']!r})")
     bmn = res.get("base_model")
@@ -115,7 +118,8 @@ def print_static(res: dict) -> None:
     if "weights_bytes" in res:
         print(f"  weights: {res['weights_bytes'] / 1e6:.1f} MB  sha256={res['weights_sha256']}")
     print(f"  step: {res['step']}")
-    print(f"  resume-capable: {'yes' if res['resume_capable'] else 'no'} ({', '.join(res['resume_files']) or 'no optimizer/scheduler/random_states'})")
+    resume_files = ", ".join(res["resume_files"]) or "no optimizer/scheduler/random_states"
+    print(f"  resume-capable: {'yes' if res['resume_capable'] else 'no'} ({resume_files})")
     for note in res["notes"]:
         print(f"  note: {note}")
     for err in res["errors"]:

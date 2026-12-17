@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 import traceback
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -40,7 +40,9 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--lora-adapter", default=None, help="LoRA adapter checkpoint dir")
     m.add_argument("--model", default=None,
                    help="merged model dir (from mita/train/merge_lora.py); mutually exclusive with --lora-adapter")
-    ap.add_argument("--limit", type=int, default=0, help="render/score only the first N phrases (propagated to wer.py and speaker_sim.py)")
+    ap.add_argument("--limit", type=int, default=0,
+                    help="render/score only the first N phrases "
+                         "(propagated to wer.py and speaker_sim.py)")
     ap.add_argument("--num-step", type=int, default=32)
     ap.add_argument("--guidance-scale", type=float, default=2.0)
     ap.add_argument("--t-shift", type=float, default=0.1)
@@ -84,8 +86,8 @@ def stage_render(args, audio_dir: Path):
 def stage_reuse(args, audio_dir: Path, results_dir: Path) -> dict:
     """--reuse-audio: verify existing audio matches this variant config."""
     from mita.eval.speaker_sim import REFS_PATH, refs_sha256
-    from mita.train.merge_lora import MARKER
     from mita.runtime.generate import MODEL_NAME, adapter_weights_path
+    from mita.train.merge_lora import MARKER
 
     meta_path = audio_dir / "generation_meta.json"
     if not meta_path.is_file():
@@ -93,7 +95,7 @@ def stage_reuse(args, audio_dir: Path, results_dir: Path) -> dict:
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
 
     phrases_path = Path(args.phrases)
-    rows = [json.loads(l) for l in phrases_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    rows = [json.loads(line) for line in phrases_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     if args.limit > 0:
         rows = rows[: args.limit]
     expected_ids = [r["id"] for r in rows]
@@ -105,7 +107,10 @@ def stage_reuse(args, audio_dir: Path, results_dir: Path) -> dict:
 
     sha = hashlib.sha256(phrases_path.read_bytes()).hexdigest()
     if meta.get("phrases_sha256") != sha:
-        sys.exit(f"--reuse-audio: phrases_sha256 mismatch: meta {meta.get('phrases_sha256')!r} != current phrases {sha!r}")
+        sys.exit(
+            f"--reuse-audio: phrases_sha256 mismatch: meta {meta.get('phrases_sha256')!r} "
+            f"!= current phrases {sha!r}"
+        )
 
     seeds = {p["id"]: p["seed"] for p in meta.get("per_phrase", [])}
     for i, rid in enumerate(expected_ids):
@@ -144,7 +149,8 @@ def stage_reuse(args, audio_dir: Path, results_dir: Path) -> dict:
             print(
                 f"[warn] WEAK MODEL CHECK: {meta_path} has no model_sha256 (predates the content-hash field); "
                 f"model identity verified by PATH ONLY ({meta_model!r}) — a different merged model saved to "
-                "the same directory is indistinguishable. Re-render with the current generate.py to record model_sha256."
+                "the same directory is indistinguishable. Re-render with the current generate.py to record "
+                "model_sha256."
             )
     elif meta.get("model") not in (None, MODEL_NAME):
         # merged-model render must not be reused as a base/adapter variant
@@ -182,7 +188,10 @@ def stage_reuse(args, audio_dir: Path, results_dir: Path) -> dict:
     for field in ("num_step", "guidance_scale", "t_shift"):
         cli_val = getattr(args, field.replace("-", "_"))
         if (meta.get("params") or {}).get(field) != cli_val:
-            sys.exit(f"--reuse-audio: {field} mismatch: meta {(meta.get('params') or {}).get(field)!r} != CLI {cli_val!r}")
+            sys.exit(
+                f"--reuse-audio: {field} mismatch: meta {(meta.get('params') or {}).get(field)!r} "
+                f"!= CLI {cli_val!r}"
+            )
 
     for p in meta.get("per_phrase", []):
         if p["id"] not in expected_ids:
@@ -190,7 +199,10 @@ def stage_reuse(args, audio_dir: Path, results_dir: Path) -> dict:
         wav = audio_dir / f"{p['id']}.wav"
         disk_sha = hashlib.sha256(wav.read_bytes()).hexdigest()
         if p.get("wav_sha256") != disk_sha:
-            sys.exit(f"--reuse-audio: wav_sha256 mismatch for {p['id']}: meta {p.get('wav_sha256')!r} != disk {disk_sha!r}")
+            sys.exit(
+                f"--reuse-audio: wav_sha256 mismatch for {p['id']}: "
+                f"meta {p.get('wav_sha256')!r} != disk {disk_sha!r}"
+            )
 
     # SIM anchor integrity: refs hash must match previously recorded results
     if REFS_PATH.is_file():
@@ -382,12 +394,18 @@ def main() -> None:
     results_dir = Path(args.results_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"=== variant {args.variant} | instruct={args.instruct!r} | adapter={args.lora_adapter} | model={args.model} ===")
+    print(
+        f"=== variant {args.variant} | instruct={args.instruct!r} | adapter={args.lora_adapter} "
+        f"| model={args.model} ==="
+    )
 
     if args.reuse_audio:
         gen_meta = stage_reuse(args, audio_dir, results_dir)
         render_s = 0.0
-        print(f"[reuse] verified {audio_dir}: {len(gen_meta['per_phrase'])} wavs (sha256, phrase sha, seeds, instruct, adapter, params)")
+        print(
+            f"[reuse] verified {audio_dir}: {len(gen_meta['per_phrase'])} wavs "
+            "(sha256, phrase sha, seeds, instruct, adapter, params)"
+        )
     else:
         gen_meta, render_s = stage_render(args, audio_dir)
 
@@ -406,7 +424,7 @@ def main() -> None:
     flags = [f"{p['id']}:{','.join(p['flags'])}" for p in gen_meta["per_phrase"] if p["flags"]]
     merged = {
         "variant": args.variant,
-        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "created": datetime.now(UTC).isoformat(timespec="seconds"),
         "instruct": args.instruct,
         "lora_adapter": args.lora_adapter,
         # resolved model id (MODEL_NAME or absolute path), not the raw CLI string

@@ -1,6 +1,7 @@
 r"""Merge a LoRA checkpoint into a self-contained, deployable OmniVoice dir.
 
-Usage: vendor\OmniVoice\.venv\Scripts\python.exe mita\train\merge_lora.py --checkpoint runs\mita_v1\checkpoint-200 --out-dir tmp\merge_test
+Usage: vendor\OmniVoice\.venv\Scripts\python.exe mita\train\merge_lora.py
+       --checkpoint runs\mita_v1\checkpoint-200 --out-dir tmp\merge_test
 Dry-run by default; --yes runs the upstream merge, then verifies the artifact. The MERGE_IN_PROGRESS
 marker stays in the out-dir on any failure, so a half-written dir is never mistaken for a model.
 """
@@ -16,7 +17,7 @@ import shutil
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -208,7 +209,7 @@ def run_upstream(ctx: dict) -> list[str]:
     out.mkdir(parents=True, exist_ok=True)
     marker = out / MARKER
     marker.write_text(
-        f"merge started {datetime.now(timezone.utc).isoformat(timespec='seconds')}\n",
+        f"merge started {datetime.now(UTC).isoformat(timespec='seconds')}\n",
         encoding="utf-8",
     )
     # Stale model.safetensors / merge_meta.json from a previous merge must not survive:
@@ -368,7 +369,7 @@ def write_meta(ctx: dict, cmd: list[str], out_info: dict) -> None:
             return None
 
     meta = {
-        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "created": datetime.now(UTC).isoformat(timespec="seconds"),
         "checkpoint": {
             "path": str(ctx["checkpoint"]),
             "adapter_sha256": ctx["adapter_sha256"],

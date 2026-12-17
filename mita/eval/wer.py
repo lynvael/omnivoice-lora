@@ -42,7 +42,10 @@ def verify_frozen(phrases_path: Path, allow_drift: bool) -> None:
     sha = hashlib.sha256(phrases_path.read_bytes()).hexdigest()
     if sha != frozen["phrases_sha256"]:
         if allow_drift:
-            print(f"[warn] phrases drifted (sha256 {sha[:12]}... != frozen {frozen['phrases_sha256'][:12]}...); --allow-drift set")
+            print(
+                f"[warn] phrases drifted (sha256 {sha[:12]}... != frozen "
+                f"{frozen['phrases_sha256'][:12]}...); --allow-drift set"
+            )
         else:
             sys.exit(
                 f"phrases file drifted from frozen set: sha256 {sha} != {frozen['phrases_sha256']}. "
@@ -81,7 +84,7 @@ def word_levenshtein(ref: list[str], hyp: list[str]) -> tuple[int, int, int]:
             else:
                 dp[i][j] = 1 + min(dp[i - 1][j - 1], dp[i - 1][j], dp[i][j - 1])
     i, j = m, n
-    S = D = I = 0
+    S = D = ins = 0
     while i > 0 or j > 0:
         if i > 0 and j > 0 and ref[i - 1] == hyp[j - 1] and dp[i][j] == dp[i - 1][j - 1]:
             i -= 1
@@ -94,9 +97,9 @@ def word_levenshtein(ref: list[str], hyp: list[str]) -> tuple[int, int, int]:
             D += 1
             i -= 1
         else:
-            I += 1
+            ins += 1
             j -= 1
-    return S, D, I
+    return S, D, ins
 
 
 def load_asr():
@@ -129,7 +132,7 @@ def main() -> None:
     audio_dir = Path(args.audio_dir)
     verify_frozen(phrases_path, args.allow_drift)
 
-    rows = [json.loads(l) for l in phrases_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    rows = [json.loads(line) for line in phrases_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     if args.limit > 0:
         rows = rows[: args.limit]
 
@@ -154,7 +157,7 @@ def main() -> None:
         hyp_raw = "".join(seg.text for seg in segments).strip()
         ref_n = normalize(row["text_ref"])
         hyp_n = normalize(hyp_raw)
-        S, D, I = word_levenshtein(ref_n.split(), hyp_n.split())
+        S, D, ins = word_levenshtein(ref_n.split(), hyp_n.split())
         ref_words = len(ref_n.split())
         per_phrase.append(
             dict(
@@ -164,17 +167,20 @@ def main() -> None:
                 hyp_raw=hyp_raw,
                 S=S,
                 D=D,
-                I=I,
+                I=ins,
                 ref_words=ref_words,
-                wer_pct=round(100.0 * (S + D + I) / ref_words, 2) if ref_words else 0.0,
+                wer_pct=round(100.0 * (S + D + ins) / ref_words, 2) if ref_words else 0.0,
                 duration_s=round(float(info.duration), 3),
             )
         )
         tot_S += S
         tot_D += D
-        tot_I += I
+        tot_I += ins
         tot_ref += ref_words
-        print(f"{row['id']}  ref_words={ref_words}  S={S} D={D} I={I}  wer {per_phrase[-1]['wer_pct']:.1f}%  hyp «{hyp_raw}»")
+        print(
+            f"{row['id']}  ref_words={ref_words}  S={S} D={D} I={ins}  "
+            f"wer {per_phrase[-1]['wer_pct']:.1f}%  hyp «{hyp_raw}»"
+        )
 
     wer_pct = round(100.0 * (tot_S + tot_D + tot_I) / tot_ref, 2) if tot_ref else 0.0
     result = {
@@ -191,7 +197,10 @@ def main() -> None:
             "condition_on_previous_text": False,
         },
         "normalisation": {
-            "scheme": "NFKC, lowercase, ё->е, non-letter/digit->space, pure-integer tokens verbalised via num2words(lang=ru) on both sides",
+            "scheme": (
+                "NFKC, lowercase, ё->е, non-letter/digit->space, pure-integer tokens "
+                "verbalised via num2words(lang=ru) on both sides"
+            ),
             "num2words_version": NUM2WORDS_VERSION,
         },
         "wer_pct": wer_pct,

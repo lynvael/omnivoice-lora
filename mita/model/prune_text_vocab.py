@@ -11,7 +11,8 @@ import re
 import shutil
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from importlib.metadata import version
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -51,7 +52,7 @@ def _build_byte_map():
             bs.append(b)
             cs.append(256 + n)
             n += 1
-    return {chr(c): b for b, c in zip(bs, cs)}
+    return {chr(c): b for b, c in zip(bs, cs, strict=False)}
 
 U2B = _build_byte_map()
 assert len(U2B) == 256
@@ -312,7 +313,7 @@ def preflight(args):
         import torch
 
         detail = (f"{sys.executable} (torch {torch.__version__}, tokenizers "
-                  f"{tokenizers.__version__}, safetensors {getattr(safetensors, '__version__')})")
+                  f"{tokenizers.__version__}, safetensors {version('safetensors')})")
     except Exception as e:
         die(f"interpreter lacks torch/safetensors/tokenizers ({e}); "
             "run with vendor\\OmniVoice\\.venv\\Scripts\\python.exe")
@@ -542,7 +543,7 @@ def run_build(ctx, gate_strings) -> dict:
     # ---- prune_meta.json --------------------------------------------------------
     meta = {
         "format_version": 1,
-        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "created": datetime.now(UTC).isoformat(timespec="seconds"),
         "tool": "mita.model.prune_text_vocab",
         "purpose": ("text-vocab prune of a compact Mita dir: keep Cyrillic + Latin + ASCII + "
                     "punctuation + all added tokens; dense id remap; embed rows copied by "
@@ -629,9 +630,9 @@ def run_build(ctx, gate_strings) -> dict:
 # ---------------------------------------------------------------- verify
 def run_verify(src: Path, dst: Path) -> None:
     """Re-check ``dst`` against ``src``. Writes nothing (--verify and post-build gate)."""
-    from tokenizers import Tokenizer
     import torch
     from safetensors import safe_open
+    from tokenizers import Tokenizer
 
     def check(name, ok, detail):
         print(f"  [{'PASS' if ok else 'FAIL'}] {name:<46} {detail}")

@@ -11,7 +11,7 @@ import json
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NoReturn
 
@@ -153,7 +153,10 @@ def decide(variants: dict[str, dict], n_boot: int = BOOTSTRAP_N, seed: int = BOO
 
 
 def print_table(table: list[dict]) -> None:
-    print(f"{'step':>6}  {'variant':<12} {'WER %':>7} {'verdict':<6} {'sim_best_mean ± std':<22} {'sim_centroid':>12}  flags")
+    print(
+        f"{'step':>6}  {'variant':<12} {'WER %':>7} {'verdict':<6} "
+        f"{'sim_best_mean ± std':<22} {'sim_centroid':>12}  flags"
+    )
     for r in table:
         sbm = f"{r['sim_best_mean']:.4f}" if r["sim_best_mean"] is not None else "  n/a"
         sbs = f" ± {r['sim_best_std']:.4f}" if r["sim_best_std"] is not None else ""
@@ -166,8 +169,11 @@ def print_table(table: list[dict]) -> None:
 def write_ladder(run_dir: Path, decision: dict, commands: list[str]) -> tuple[Path, Path]:
     doc = {
         "run_dir": str(run_dir),
-        "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "decision_rule": "WER veto; rank by sim_best_mean; winner iff paired bootstrap CI vs runner-up excludes 0 AND |delta| >= 0.05",
+        "generated": datetime.now(UTC).isoformat(timespec="seconds"),
+        "decision_rule": (
+            "WER veto; rank by sim_best_mean; winner iff paired bootstrap CI vs runner-up excludes 0 "
+            "AND |delta| >= 0.05"
+        ),
         "bootstrap": {"n": BOOTSTRAP_N, "seed": BOOTSTRAP_SEED},
         "table": decision["table"],
         "ranked": decision["ranked"],
@@ -193,14 +199,16 @@ def write_ladder(run_dir: Path, decision: dict, commands: list[str]) -> tuple[Pa
         scm = f"{r['sim_centroid_mean']:.4f}" if r["sim_centroid_mean"] is not None else "n/a"
         wer = f"{r['wer_pct']:.2f}" if r["wer_pct"] is not None else "n/a"
         lines.append(
-            f"| {r['step'] or '?'} | {r['variant']} | {wer} | {r['wer_verdict']} | {sbm}{sbs} | {scm} | {','.join(r['flags']) or '-'} |"
+            f"| {r['step'] or '?'} | {r['variant']} | {wer} | {r['wer_verdict']} | {sbm}{sbs} | {scm} | "
+            f"{','.join(r['flags']) or '-'} |"
         )
     lines += ["", "## Verdict", "", decision["message"], ""]
     d = decision.get("detail")
     if d:
         lines += [
             f"- delta (top − runner-up): {d['delta_vs_runner_up']:+.4f} over {d['n_phrases']} phrases",
-            f"- paired bootstrap CI95: [{d['ci95'][0]:+.4f}, {d['ci95'][1]:+.4f}] (n={BOOTSTRAP_N}, seed={BOOTSTRAP_SEED})",
+            f"- paired bootstrap CI95: [{d['ci95'][0]:+.4f}, {d['ci95'][1]:+.4f}] "
+            f"(n={BOOTSTRAP_N}, seed={BOOTSTRAP_SEED})",
             f"- CI excludes 0: {d['ci_excludes_zero']}; |delta| >= 0.05: {d['delta_ge_0.05']}",
             "",
         ]
@@ -227,7 +235,7 @@ def _synth_doc(template: dict, name: str, sim_shift: float = 0.0,
         doc["wer"]["per_phrase"] = doc["wer"]["per_phrase"][:n_phrases]
         doc["n_phrases"] = n_phrases
     shifts = sim_shifts if sim_shifts is not None else [sim_shift] * len(per)
-    for p, s in zip(per, shifts):
+    for p, s in zip(per, shifts, strict=False):
         p["sim_best"] = round(p["sim_best"] + s, 6)
     vals = [p["sim_best"] for p in per]
     import numpy as np
@@ -296,7 +304,8 @@ def self_test() -> None:
             if d.get("detail"):
                 print(f"            delta={d['detail']['delta_vs_runner_up']:+.4f} "
                       f"CI95=[{d['detail']['ci95'][0]:+.4f}, {d['detail']['ci95'][1]:+.4f}] "
-                      f"(ci_excludes_zero={d['detail']['ci_excludes_zero']}, delta>=0.05={d['detail']['delta_ge_0.05']})")
+                      f"(ci_excludes_zero={d['detail']['ci_excludes_zero']}, "
+                      f"delta>=0.05={d['detail']['delta_ge_0.05']})")
         else:
             print(f"[self-test] {scen:<8} -> REFUSED (SystemExit) — partial run rejected before ranking")
         print(f"            expected: {'OK' if ok else 'MISMATCH — self-test FAILED'}")
@@ -308,7 +317,8 @@ def self_test() -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run-dir", help="training run dir containing checkpoint-* (e.g. runs\\mita_v1)")
-    ap.add_argument("--reuse", action="store_true", help="skip variants whose eval/results/<variant>.json already exists")
+    ap.add_argument("--reuse", action="store_true",
+                    help="skip variants whose eval/results/<variant>.json already exists")
     ap.add_argument("--self-test", action="store_true", help="exercise the ranking logic on synthetic results (no GPU)")
     args = ap.parse_args()
 
@@ -327,7 +337,10 @@ def main() -> None:
     for ckpt in ckpts:
         variant = variant_of(step_of(ckpt.name))
         result_path = run_eval_for(ckpt, variant, args.reuse)
-        commands.append(f"{sys.executable} mita\\eval\\run_eval.py --variant {variant} --lora-adapter {ckpt} --instruct mita")
+        commands.append(
+            f"{sys.executable} mita\\eval\\run_eval.py --variant {variant} "
+            f"--lora-adapter {ckpt} --instruct mita"
+        )
         variants[variant] = json.loads(result_path.read_text(encoding="utf-8"))
 
     # also covers --reuse: a stale partial result must not be crowned
