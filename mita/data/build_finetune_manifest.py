@@ -16,6 +16,7 @@ import shutil
 import sys
 from collections import Counter
 from pathlib import Path
+from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "data" / "manifest.jsonl"
@@ -48,7 +49,7 @@ EXPECTED = {
 EMOTICON_RE = re.compile(r"<[^<>]*>")
 
 
-def fail(msg: str) -> None:
+def fail(msg: str) -> NoReturn:
     print(f"FAIL: {msg}", file=sys.stderr)
     sys.exit(1)
 
@@ -118,7 +119,7 @@ def main() -> None:
     # Windows consoles default to legacy code pages (e.g. cp1251) that cannot encode the ∩/Σ/∅ symbols used below; force UTF-8.
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="replace")
+            stream.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
     args = parse_args()
 

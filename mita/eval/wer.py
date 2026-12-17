@@ -15,7 +15,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
 import num2words  # pure Python; verbalises integer tokens (upstream omnivoice[tn])
 

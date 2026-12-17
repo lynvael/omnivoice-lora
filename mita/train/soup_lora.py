@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_RUN_DIR = ROOT / "runs" / "mita_v1"
@@ -177,11 +177,14 @@ def main(argv=None) -> None:
         if not torch.isfinite(soup[k]).all():
             sys.exit(f"non-finite values in averaged tensor {k}")
 
-    norm = sum(soup[k].to(torch.float64).pow(2).sum() for k in ref_keys).sqrt()
+    norm = sum((soup[k].to(torch.float64).pow(2).sum() for k in ref_keys),
+               torch.zeros((), dtype=torch.float64)).sqrt()
     drift = {
         str(s): round(
             float(
-                sum((soup[k].to(torch.float64) - w[k].to(torch.float64)).pow(2).sum() for k in ref_keys).sqrt()
+                sum(((soup[k].to(torch.float64) - w[k].to(torch.float64)).pow(2).sum()
+                     for k in ref_keys),
+                    torch.zeros((), dtype=torch.float64)).sqrt()
                 / norm
             ),
             5,

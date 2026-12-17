@@ -13,9 +13,10 @@ import struct
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -61,6 +62,7 @@ def rename_with_retry(src: Path, target: Path, attempts: int = 6) -> None:
         except PermissionError as e:
             last = e
             time.sleep(2.0 * (i + 1))
+    assert last is not None
     raise last
 
 
@@ -94,8 +96,9 @@ def add_tensor_passthrough(w, name: str, sf_path: Path, hdr_size: int, info: dic
         arr = np.frombuffer(raw, dtype=np.float32).reshape(shape)
         w.add_tensor(name, arr)
     elif dtype_str == "BF16":
-        import gguf
+        import gguf as _gguf
 
+        gguf: Any = _gguf
         arr = np.frombuffer(raw, dtype=np.uint16).reshape(shape)
         w.add_tensor(name, arr, raw_dtype=gguf.GGMLQuantizationType.BF16)
     elif dtype_str == "F16":
@@ -137,7 +140,9 @@ def add_bpe_tokenizer(w, tokens, merges, tag: str) -> None:
 
 # ---------------------------------------------------------------- base GGUF
 def convert_base(model_dir: Path, out_path: Path, force: bool) -> dict:
-    import gguf
+    import gguf as _gguf
+
+    gguf: Any = _gguf
 
     tag = "BASE"
     if out_path.exists() and not force:
@@ -227,8 +232,9 @@ def convert_base(model_dir: Path, out_path: Path, force: bool) -> dict:
 
 # ---------------------------------------------------------------- tokenizer (decode-only) GGUF
 def convert_tokenizer(model_dir: Path, out_path: Path, force: bool) -> dict:
-    import gguf
+    import gguf as _gguf
 
+    gguf: Any = _gguf
     tag = "TOK"
     if out_path.exists() and not force:
         die(f"{out_path} exists (pass --force)")
@@ -320,7 +326,9 @@ def convert_tokenizer(model_dir: Path, out_path: Path, force: bool) -> dict:
 # ---------------------------------------------------------------- inspection
 def inspect(out_dir: Path) -> dict:
     """Re-read written GGUFs with the gguf reader and echo the contract-relevant state."""
-    import gguf
+    import gguf as _gguf
+
+    gguf: Any = _gguf
 
     summary = {}
     names = [p.name for p in sorted(out_dir.glob("*.gguf"))]

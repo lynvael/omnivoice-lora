@@ -9,9 +9,10 @@ import json
 import sys
 import time
 from pathlib import Path
+from typing import Any, TypedDict, cast
 
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -24,14 +25,23 @@ from mita.runtime.runtime import (  # noqa: E402
     patch_instruct,
 )
 
-DEFAULTS = dict(
-    num_step=64,
-    guidance_scale=2.0,
-    t_shift=0.1,
-    seed=1234,
-    limit=0,
-    device="cuda:0",
-)
+class _Defaults(TypedDict):
+    num_step: int
+    guidance_scale: float
+    t_shift: float
+    seed: int
+    limit: int
+    device: str
+
+
+DEFAULTS: _Defaults = {
+    "num_step": 64,
+    "guidance_scale": 2.0,
+    "t_shift": 0.1,
+    "seed": 1234,
+    "limit": 0,
+    "device": "cuda:0",
+}
 
 # Sanity gates (flag, never drop)
 RMS_SILENCE = 1e-4
@@ -240,7 +250,7 @@ def run(
     t_load = time.time()
     loaded = load_model(device=device, lora_adapter=lora_adapter, model=model)
     load_s = time.time() - t_load
-    sr = int(loaded.sampling_rate)
+    sr = int(cast(Any, loaded.sampling_rate))
     print(f"model loaded in {load_s:.1f}s, sampling_rate={sr}, device={device}")
 
     gen_params = dict(

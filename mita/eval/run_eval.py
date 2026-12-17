@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -215,7 +215,7 @@ def stage_reuse(args, audio_dir: Path, results_dir: Path) -> dict:
     return meta
 
 
-def stage_wer(args, audio_dir: Path, results_dir: Path, variant: str) -> dict:
+def stage_wer(args, audio_dir: Path, results_dir: Path, variant: str) -> tuple[dict, float]:
     """Shell out to mita/eval/wer.py with the PROJECT venv (no torch). Fatal on failure."""
     wer_json = results_dir / f"{variant}.wer.json"
     log_path = results_dir / "logs" / f"{variant}.wer.log"

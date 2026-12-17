@@ -14,9 +14,10 @@ import subprocess
 import sys
 import tarfile
 from pathlib import Path
+from typing import cast
 
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
 ROOT = Path(__file__).resolve().parents[2]
 FINETUNE = ROOT / "data" / "finetune"
@@ -311,7 +312,9 @@ def verify(out_dir: Path, manifest_rows: list[dict], frame_rate: int) -> list[tu
                     problems.append(f"{Path(tar_path).name}: {len(npy_names)} npy entries != count {count}")
                 for name in npy_names:
                     key = Path(name).stem
-                    arr = np.load(io.BytesIO(tf.extractfile(name).read()))
+                    extracted = tf.extractfile(name)
+                    assert extracted is not None
+                    arr = np.load(io.BytesIO(extracted.read()))
                     if arr.shape[0] != 8:
                         problems.append(f"{key}: shape {arr.shape} != (8, N)")
                         continue
@@ -361,7 +364,11 @@ def run_calibration(out_dir: Path) -> None:
     if to_add:
         tokenizer.add_special_tokens({"additional_special_tokens": to_add})
 
-    manifests = webdataset_manifest_reader(str(out_dir / "data.lst"))
+    # webdataset_manifest_reader actually yields (tar, jsonl, count, seconds); its declared 2-tuple return type is wrong
+    manifests = cast(
+        list[tuple[str, str, int, float]],
+        webdataset_manifest_reader(str(out_dir / "data.lst")),
+    )
     reader = WebDatasetReader(manifests=manifests, evaluation=True)
     samples = []
     for s in reader:

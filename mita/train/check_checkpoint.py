@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -178,8 +178,7 @@ def discover_checkpoints(run_dir: Path) -> list[Path]:
     if not run_dir.is_dir():
         die(f"run dir does not exist: {run_dir}")
     ckpts = [p for p in run_dir.glob("checkpoint-*") if p.is_dir()]
-    ckpts.sort(key=lambda p: int(re.search(r"checkpoint-(\d+)", p.name).group(1))
-               if re.search(r"checkpoint-(\d+)", p.name) else -1)
+    ckpts.sort(key=lambda p: int(m.group(1)) if (m := re.search(r"checkpoint-(\d+)", p.name)) else -1)
     return ckpts
 
 

@@ -12,9 +12,10 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -34,7 +35,7 @@ MIN_FREE_GB = 40.0
 MIN_VRAM_GB = 6.0
 
 
-def die(msg: str) -> None:
+def die(msg: str) -> NoReturn:
     print(f"ABORT: {msg}", file=sys.stderr)
     sys.exit(1)
 

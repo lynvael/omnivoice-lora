@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
 ROOT = Path(__file__).resolve().parents[2]
 VENDOR = ROOT / "vendor" / "OmniVoice"
@@ -135,7 +135,7 @@ def preflight(args) -> dict:
         import torch
 
         have_torch = True
-        py_detail = f"{sys.executable} (torch {torch.__version__}, safetensors {safetensors.__version__})"
+        py_detail = f"{sys.executable} (torch {torch.__version__}, safetensors {getattr(safetensors, '__version__')})"
     except Exception as e:  # pragma: no cover - wrong interpreter
         have_torch = False
         py_detail = f"{sys.executable}: {type(e).__name__}: {e}"
@@ -578,7 +578,7 @@ def verify(src: Path, dst: Path, ctx: dict | None = None) -> dict:
           f"{n_cmp} tensors compared" + (f"; {bad[:5]}" if bad else ""))
     check("LLM F32 params == ADR reference", n_float_params == REF_LLM_F32_PARAMS,
           f"{n_float_params:,} (ref {REF_LLM_F32_PARAMS:,})")
-    check("LLM finite, max|w| < 60000", max_abs < FP16_MAX_ABS and torch.isfinite(torch.tensor(max_abs)),
+    check("LLM finite, max|w| < 60000", bool(max_abs < FP16_MAX_ABS and torch.isfinite(torch.tensor(max_abs))),
           f"max|w| {max_abs:.3f}, max|f32-f16| {max_err:.6f}")
 
     # 6-8. audio tokenizer

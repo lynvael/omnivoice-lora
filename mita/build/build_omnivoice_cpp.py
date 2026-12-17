@@ -112,7 +112,8 @@ def install_deps():
     if shutil.which("apt-get") is None:
         die("apt-get not found: this Linux --install-deps path supports Debian/Ubuntu only.\n"
             "  Install the toolchain with your distro's package manager instead:\n" + printable)
-    if hasattr(os, "geteuid") and os.geteuid() == 0:
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is not None and geteuid() == 0:
         rc = run(["apt-get", "update"])
         if rc.returncode != 0:
             die("apt-get update failed", rc.returncode)
@@ -359,6 +360,7 @@ def package(build: Path, pkg: Path, vulkan: bool, cxx: str, sysroot):
 
 
 def main():
+    assert __doc__ is not None
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--vendor-dir", default=str(ROOT / "vendor" / "omnivoice.cpp"))
     ap.add_argument("--build-dir", default=None, help="default: <vendor-dir>/build")
@@ -438,6 +440,7 @@ def main():
                     rc.returncode)
 
     if args.package is not None:
+        assert cxx is not None
         pkg = Path(args.package).resolve() if args.package else (ROOT / "build" / default_pkg_name()).resolve()
         package(build, pkg, vulkan, cxx, sysroot)
 

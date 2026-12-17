@@ -5,6 +5,7 @@ r"""Minimal end-to-end example: speak as Mita with models_compact (no arguments)
 
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -50,7 +51,7 @@ def main() -> None:
     )
 
     audio = np.asarray(audios[0], dtype="float32")
-    sr = int(model.sampling_rate)
+    sr = int(cast(Any, model.sampling_rate))
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     sf.write(str(OUT_PATH), audio, sr)
 

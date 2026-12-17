@@ -6,7 +6,7 @@ train CLI. Launch with ``-m mita.train.train_entry`` from the project root (read
 import sys
 
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
 import omnivoice.training.builder as builder
 from omnivoice.data.batching import StreamLengthGroupDataset

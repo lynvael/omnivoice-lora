@@ -13,9 +13,10 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NoReturn
 
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
 ROOT = Path(__file__).resolve().parents[2]
 RESULTS = ROOT / "eval" / "results"
@@ -27,7 +28,7 @@ DELTA_MIN = 0.05
 FROZEN_N = 20  # frozen phrase set size; partial runs must never enter the ladder
 
 
-def die(msg: str) -> None:
+def die(msg: str) -> NoReturn:
     print(f"ABORT: {msg}", file=sys.stderr)
     sys.exit(1)
 

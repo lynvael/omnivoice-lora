@@ -177,6 +177,7 @@ def resolve_lines(raw_lines: list[RawLine], known_speakers: set[str]) -> list[Re
     current_unvoiced = False
     for ln in raw_lines:
         if ln.kind == "marker":
+            assert ln.marker_body is not None
             current_speaker, current_unvoiced = extract_speaker(ln.marker_body)
             out.append(
                 ResolvedLine(ln.line_no, "marker", None, current_speaker, None, None, current_unvoiced)
@@ -315,6 +316,7 @@ def build_manifest_rows(
         if tl is None:
             ogg_skipped += 1
             continue
+        assert tl.text is not None
         dst = OUT_AUDIO / category / p.name
         character = normalize_character(tl.speaker_raw)
         rows.append(
@@ -668,6 +670,7 @@ def main() -> int:
         raw_lines[name] = lines
         for ln in lines:
             if ln.kind == "marker":
+                assert ln.marker_body is not None
                 speaker, _ = extract_speaker(ln.marker_body)
                 if speaker:
                     marker_freq[speaker] += 1

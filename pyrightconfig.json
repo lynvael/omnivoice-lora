@@ -1,0 +1,11 @@
+{
+  "include": ["mita", "tests"],
+  "exclude": ["**/__pycache__", ".venv", "vendor", "build", "tmp", "data", "runs", "logs"],
+  "pythonVersion": "3.12",
+  "typeCheckingMode": "basic",
+  "extraPaths": [
+    ".venv/Lib/site-packages",
+    "vendor/OmniVoice/.venv/Lib/site-packages",
+    "vendor/OmniVoice"
+  ]
+}

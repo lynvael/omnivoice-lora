@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
 ROOT = Path(__file__).resolve().parents[2]
 VENDOR = ROOT / "vendor" / "OmniVoice"
@@ -132,6 +132,7 @@ def preflight(args) -> dict:
             check("base model resolves", False,
                   f"{base_spec}: not in HF cache ({type(e).__name__}); "
                   "run once online or pass a local dir")
+            sys.exit(1)  # unreachable: check() dies on FAIL; keeps base/how bound for the type checker
     base_w = base / "model.safetensors"
     check("base model resolves", base_w.is_file(),
           f"{how}: {base} (model.safetensors "
@@ -405,7 +406,7 @@ def write_meta(ctx: dict, cmd: list[str], out_info: dict) -> None:
     print(f"meta -> {path}")
 
 
-def _q(p: str) -> str:
+def _q(p: str | Path) -> str:
     """Quote a path for a Windows command line when it needs it (spaces/quotes)."""
     s = str(p)
     return f'"{s}"' if re.search(r'[\s"]', s) else s

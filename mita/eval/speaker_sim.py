@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -178,14 +178,14 @@ def compute(
 
     from omnivoice.eval.utils import load_eval_waveform
 
-    refs_path = Path(refs_path or REFS_PATH)
+    refs_path_p = Path(refs_path or REFS_PATH)
     phrases_path = Path(phrases or PHRASES_PATH)
-    eval_models_dir = Path(eval_models_dir or EVAL_MODELS_DIR)
-    audio_dir = Path(audio_dir)
+    eval_models_dir_p = Path(eval_models_dir or EVAL_MODELS_DIR)
+    audio_dir_p = Path(audio_dir)
     verify_frozen(phrases_path, allow_drift)
-    if not refs_path.is_file():
-        sys.exit(f"reference set missing: {refs_path} (run: python mita/eval/speaker_sim.py --make-refs)")
-    refs_doc = json.loads(refs_path.read_text(encoding="utf-8"))
+    if not refs_path_p.is_file():
+        sys.exit(f"reference set missing: {refs_path_p} (run: python mita/eval/speaker_sim.py --make-refs)")
+    refs_doc = json.loads(refs_path_p.read_text(encoding="utf-8"))
     refs = refs_doc["refs"]
 
     rows = [json.loads(l) for l in phrases_path.read_text(encoding="utf-8").splitlines() if l.strip()]
@@ -193,7 +193,7 @@ def compute(
         rows = rows[:limit]
     phrase_ids = [r["id"] for r in rows]
 
-    model = load_sv_model(eval_models_dir, device)
+    model = load_sv_model(eval_models_dir_p, device)
     dev = torch.device(device)
 
     @torch.no_grad()
@@ -231,7 +231,7 @@ def compute(
 
     per_phrase = []
     for pid in phrase_ids:
-        wav = audio_dir / f"{pid}.wav"
+        wav = audio_dir_p / f"{pid}.wav"
         if not wav.is_file():
             sys.exit(f"missing audio: {wav}")
         emb = embed(str(wav))
@@ -249,7 +249,7 @@ def compute(
         "refs": {
             "n": len(refs),
             "refs_sha256": refs_sha256(refs),
-            "sim_refs_sha256": sim_refs_sha256(refs_path),
+            "sim_refs_sha256": sim_refs_sha256(refs_path_p),
         },
         "sim_primary": "max_over_refs",
         "sim_centroid_mean": round(float(c_arr.mean()), 6),
