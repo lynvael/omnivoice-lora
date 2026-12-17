@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cmake_omivoice_lora.bash — rebuild the patched omnivoice.cpp fork.
+# cmake_omivoice_lora.bash — rebuild the lynvael/omnivoice.cpp fork checkout (branch mita).
 #
 # Release + Ninja + Vulkan (MSYS2 ucrt64). Runnable from any cwd: resolves
 # vendor/omnivoice.cpp relative to the repo root ($0-based, so it also works

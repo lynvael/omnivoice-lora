@@ -16,7 +16,7 @@ mita\             пакет проекта:
   eval\             WER, сходство дикторов, оценка GGUF
   gguf\             конвертация в GGUF
   build\            сборка бинарников omnivoice.cpp
-scripts\          bash-скрипты: setup.sh, cmake_omivoice_lora.bash, publish_hf.sh, patches\
+scripts\          bash-скрипты: setup.sh, cmake_omivoice_lora.bash, publish_hf.sh
 tests\            тесты
 configs\          конфиги тренировки и данных
 docs\             adr\ (решения), hf\ (карточка HF-репозитория)
@@ -97,7 +97,11 @@ build\windows-x64\tts-server.exe --model models_gguf\omnivoice-mita-base-Q8_0.gg
 curl -X POST http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application/json" -d '{"input":"Привет. Я Мита.","language":"ru","instructions":"mita","seed":1234,"response_format":"wav"}' -o out.wav
 ```
 
-Поля запроса: `input`, `language`, `instructions` (`mita`), `seed`, `response_format` (`wav`/`pcm`). В cmd оборачивайте JSON в двойные кавычки и экранируйте внутренние через `\"`, или запускайте в Git Bash. `--device CPU` при отсутствии GPU; по умолчанию выбирается лучший бэкенд. Модель — Q8_0 (рекомендован), F32-токенизатор обязателен.
+```cmd
+curl -X POST http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application/json" -d '{"input":"Привет. Я Мита.","language":"ru","instructions":"mita","speed":1.25,"seed":1234,"response_format":"wav"}' -o out-fast.wav
+```
+
+Поля запроса: `input`, `language`, `instructions` (`mita`), `voice`, `seed`, `response_format` (`wav`/`pcm`). Необязательные поля синтеза: `speed` (0.25–4.0; >1 быстрее), `duration` (сек, ≤300; точный однократный вывод, перебивает `speed`), `num_step`/`steps` и сэмплер (`guidance_scale`, `t_shift`, температуры), `denoise`/`preprocess_prompt`, чанкинг (`chunk_duration`, `chunk_threshold`); неизвестные поля игнорируются. Полная таблица с дефолтами и валидацией — в [build/README.md](build/README.md). В cmd оборачивайте JSON в двойные кавычки и экранируйте внутренние через `\"`, или запускайте в Git Bash. `--device CPU` при отсутствии GPU; по умолчанию выбирается лучший бэкенд. Модель — Q8_0 (рекомендован), F32-токенизатор обязателен.
 
 `bash scripts/publish_hf.sh` выкладывает артефакты на HF: по умолчанию dry-run, `--yes` выполняет публикацию.
 

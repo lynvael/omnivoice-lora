@@ -1,6 +1,6 @@
 # build/: запуск и сборка
 
-Пропатченные бинарники [ServeurpersoCom/omnivoice.cpp](https://github.com/ServeurpersoCom/omnivoice.cpp) для русской озвучки Миты и инструкции по сборке из исходников. Модели лежат рядом: `models_gguf/` (GGUF для этих бинарников) и `models_compact*/` (HF-формат для Python).
+Бинарники форка [lynvael/omnivoice.cpp](https://github.com/lynvael/omnivoice.cpp) (ветка `mita`) для русской озвучки Миты и инструкции по сборке из исходников. Модели лежат рядом: `models_gguf/` (GGUF для этих бинарников) и `models_compact*/` (HF-формат для Python).
 
 Модели и карточка: [huggingface.co/illeniumx/omnivoice-mita-lora](https://huggingface.co/illeniumx/omnivoice-mita-lora) · Исходники и скрипты проекта: [github.com/lynvael/omnivoice-lora](https://github.com/lynvael/omnivoice-lora)
 
@@ -14,19 +14,19 @@ build/
 │   ├── omnivoice-codec.exe    WAV ↔ RVQ-коды
 │   ├── quantize.exe           реквантизатор GGUF
 │   ├── *.dll                  рантайм MSYS2 (укомплектован)
-│   ├── VERSION.txt            версия и коммит исходников
+│   ├── VERSION.txt            версия, коммит форка и провенанс сборки
 │   └── SHA256SUMS.txt         контрольные суммы файлов
 └── README.md
 ```
 
-Патч `omnivoice.cpp-mita-decode-only.patch` и скрипты проекта (`scripts/setup.sh`, `scripts/cmake_omivoice_lora.bash`, `scripts/publish_hf.sh`) живут в [репозитории GitHub](https://github.com/lynvael/omnivoice-lora); в папке `build/` их нет.
+Скрипты проекта (`scripts/setup.sh`, `scripts/cmake_omivoice_lora.bash`, `scripts/publish_hf.sh`) живут в [репозитории GitHub](https://github.com/lynvael/omnivoice-lora); в папке `build/` их нет.
 
-Источник: форк-коммит `c86095415d1b5d7983f8892799e0992a9dbce5e9` (подмодуль ggml `9b044a1dabb929ba14444fab3fdff5ddebe067ee`) плюс патч ниже. Бэкенд: Vulkan.
+Источник: форк [lynvael/omnivoice.cpp](https://github.com/lynvael/omnivoice.cpp), ветка `mita`, закреплённый коммит `bb78480...` (база апстрима [ServeurpersoCom/omnivoice.cpp](https://github.com/ServeurpersoCom/omnivoice.cpp) `c860954...`, подмодуль ggml `9b044a1...`). Точные коммиты, настройки сборки и контрольные суммы фиксируются при пересборке в `windows-x64/VERSION.txt` и `SHA256SUMS.txt`. Бэкенд: Vulkan.
 
 ### Что делают бинарники
 
 - `omnivoice-tts.exe`: текст из stdin (UTF-8) → WAV 24 кГц моно. Нормализует пик выхода к 0.5.
-- `tts-server.exe`: HTTP-сервер, `POST /v1/audio/speech`; поля запроса `input`, `language`, `instructions`, `seed`, `response_format` (`wav` или `pcm`). Пик не нормализует.
+- `tts-server.exe`: HTTP-сервер, `POST /v1/audio/speech`; поля запроса `input`, `language`, `voice`, `instructions`, `seed`, `response_format` (`wav` или `pcm`) плюс необязательные поля синтеза (`speed`, `duration`, `num_step`/`steps`, сэмплер, чанкинг) — таблица ниже. Пик не нормализует.
 - `omnivoice-codec.exe`: кодирует WAV в RVQ-коды и обратно. С нашим decode-only токенизатором кодирование отключено (чистая ошибка: весов энкодера нет), декодирование работает.
 - `quantize.exe`: перевыпускает базовый GGUF в Q8_0/Q4_K_M. Архитектуру `omnivoice-tokenizer` по-настоящему не кванризует, не тратьте на неё время.
 
@@ -36,15 +36,15 @@ build/
 - Vulkan-рантайм: `vulkan-1.dll` приходит с драйвером видеокарты (NVIDIA, AMD или Intel). Без драйвера бинарники не запустятся.
 - DLL рантайма MSYS2 уже лежат в `windows-x64/`, ничего доустанавливать не нужно.
 
-## Патч
+## Что добавляет форк
 
-Патч `scripts/patches/omnivoice.cpp-mita-decode-only.patch` (репозиторий GitHub) применяется к закреплённому коммиту и меняет три вещи:
+Ветка `mita` форка `lynvael/omnivoice.cpp` содержит три отличия от апстрима ServeurpersoCom:
 
 1. `src/voice-design.h`: `"mita"` добавляется в белый список instruct-тегов. Тег проходит как есть, в конфликтные категории не входит. Это C++-эквивалент питоновского `vd._INSTRUCT_ALL_VALID |= {"mita"}`.
 2. `src/pipeline-codec.{h,cpp}`: загрузка decode-only токенизатора GGUF. Ключ `omnivoice.tokenizer.decode_only = true` отключает encoder-часть (fc, DAC-энкодер, semantic-энкодер, HuBERT); грузятся только RVQ + fc2 + декодер. `pipeline_codec_encode()` вместо обращения к пустым весам отдаёт понятную ошибку.
-3. Стандартный путь не тронут: полный токенизатор GGUF без этого флага грузится ровно как раньше.
+3. Проброс параметров синтеза в рантайме: скорость речи, число шагов, guidance scale, сдвиг, температуры, длительность и чанкинг. Доступны через поля HTTP-запроса и флаги CLI (таблицы ниже).
 
-Без патча обычный omnivoice.cpp отвергает `instruct "mita"` и не может загрузить decode-only токенизатор GGUF.
+Стандартный путь не тронут: полный токенизатор GGUF без флага `decode_only` грузится ровно как в апстриме. Апстримный omnivoice.cpp при этом отвергает `instruct "mita"`, не может загрузить decode-only токенизатор GGUF и не пробрасывает параметры синтеза в рантайме.
 
 ## Быстрый запуск
 
@@ -70,6 +70,40 @@ curl -X POST http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application
 
 В cmd оборачивайте JSON в двойные кавычки и экранируйте внутренние через `\"`.
 
+### Поля HTTP-запроса
+
+`POST /v1/audio/speech`, тело JSON. Кроме базовых полей есть необязательные поля синтеза:
+
+| Поле | По умолчанию | Проверка и заметки |
+| --- | --- | --- |
+| `input` | — | текст |
+| `language` | — | код языка, например `ru` |
+| `voice` | — | зарегистрированный на сервере голос (референсный промт) |
+| `instructions` | — | instruct-тег: здесь `mita` |
+| `seed` | — | сид генерации |
+| `response_format` | `pcm` | `pcm`: поток, s16le 24 кГц моно, чанками; `wav`: один файл целиком |
+| `speed` | 1.0 | 0.25–4.0; больше 1 — быстрее; игнорируется, если задан `duration` |
+| `duration` | — | секунды, >0 и ≤300; точный однократный синтез, перебивает `speed` и чанкинг |
+| `num_step` / `steps` | 32 | целое 1–256; если заданы оба и значения разные → 400 |
+| `guidance_scale` | 2.0 | ≥0; 0 отключает CFG |
+| `t_shift` | 0.1 | >0 |
+| `layer_penalty_factor` | 5.0 | ≥0 |
+| `position_temperature` | 5.0 | ≥0 |
+| `class_temperature` | 0.0 | ≥0; 0 — жадная декодировка |
+| `denoise` | true | влияет только на клонированные и референсные промты; для Миты и voice-design — no-op |
+| `preprocess_prompt` | true | предобработка референсного текста; сырой WAV-референс предобрабатывается при регистрации голоса |
+| `chunk_duration` | 15.0 | секунды, конечное число ≤3600; ≤0 отключает чанкинг |
+| `chunk_threshold` | 30.0 | секунды, >0 и ≤3600 |
+| `postproc` | true | `false` → 400: сервер всегда постобрабатывает результат |
+
+Неизвестные JSON-поля сервер молча игнорирует: OpenAI-клиенты часто шлют, например, `model`. Неверное значение или тип известного поля — HTTP 400 в формате OpenAI (`invalid_request_error`); сбой самого синтеза — 502.
+
+Приоритет у `duration`: заданный `duration` отключает чанкинг и делает синтез однократным, а `speed` в этом случае не действует.
+
+### Флаги CLI `omnivoice-tts.exe`
+
+Новые флаги: `--speed` (1.0; 0.25–4.0), `--guidance-scale` (2.0; ≥0), `--t-shift` (0.1; >0), `--layer-penalty-factor` (5.0; ≥0), `--position-temperature` (5.0; ≥0), `--class-temperature` (0.0; ≥0). Прежние: `--steps` (1–), `--duration` (перебивает скорость), `--no-denoise`, `--no-preprocess-prompt`, `--chunk-duration`, `--chunk-threshold`. Неверное значение — понятная ошибка и ненулевой код возврата ещё до загрузки модели. Отладочный режим `--maskgit-test` берёт поля сэмплера, но принудительно обнуляет обе температуры (жадная декодировка) ради воспроизводимых дампов.
+
 Описание моделей, варианты квантизации и оценка качества: `README.md` в корне репозитория.
 
 ## Сборка Windows из исходников
@@ -82,19 +116,18 @@ curl -X POST http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application
 
 `git` из Git for Windows должен быть в PATH. Пакет `shaderc` даёт `glslc`, он нужен для компиляции Vulkan-шейдеров.
 
-Дальше в UCRT64-шерлу:
+Дальше в UCRT64-шерлу. Клонируйте форк и встаньте на закреплённый коммит (точный SHA — в `PINNED_SHA` хелпера `mita/build/build_omnivoice_cpp.py`, а после пересборки — в `windows-x64/VERSION.txt`):
 
 ```
-git clone --recurse-submodules https://github.com/ServeurpersoCom/omnivoice.cpp.git
+git clone --recurse-submodules https://github.com/lynvael/omnivoice.cpp.git
 cd omnivoice.cpp
-git checkout c86095415d1b5d7983f8892799e0992a9dbce5e9
+git checkout mita  # или строго пин: git checkout bb78480212d88ba88463d3445109caacb5be68ea
 git submodule update --init --recursive
-git apply <путь-к-репозиторию>/scripts/patches/omnivoice.cpp-mita-decode-only.patch
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON -DCMAKE_C_COMPILER=C:/msys64/ucrt64/bin/gcc.exe -DCMAKE_CXX_COMPILER=C:/msys64/ucrt64/bin/g++.exe -DCMAKE_PREFIX_PATH=C:/msys64/ucrt64
 cmake --build build -j 16
 ```
 
-`<путь-к-репозиторию>` — локальный клон этого проекта: патч лежит в `scripts/patches/` репозитория GitHub, в HF-папке `build/` его нет. Результат: `build/omnivoice-tts.exe`, `build/tts-server.exe`, `build/omnivoice-codec.exe`, `build/quantize.exe`.
+Патчи не нужны: все доработки уже в ветке `mita`. Результат: `build/omnivoice-tts.exe`, `build/tts-server.exe`, `build/omnivoice-codec.exe`, `build/quantize.exe`.
 
 Готовый вариант ручной пересборки: `scripts/cmake_omivoice_lora.bash` (есть только в репозитории GitHub). Запуск из корня репозитория:
 
@@ -102,9 +135,9 @@ cmake --build build -j 16
 bash scripts/cmake_omivoice_lora.bash
 ```
 
-Скрипт повторяет команды выше: настраивает и собирает `vendor/omnivoice.cpp` с теми же флагами (Ninja, Vulkan, MSYS2 gcc). Работает в Git Bash / MSYS2 на Windows; пути в нём MSYS2-шные, для Linux-сборки не годится. Клонированием и патчем он не занимается: предполагает, что дерево `vendor/omnivoice.cpp` уже на месте и пропатчено.
+Скрипт повторяет команды cmake выше: настраивает и собирает `vendor/omnivoice.cpp` с теми же флагами (Ninja, Vulkan, MSYS2 gcc). Работает в Git Bash / MSYS2 на Windows; пути в нём MSYS2-шные, для Linux-сборки не годится. Клонированием он не занимается: предполагает, что дерево `vendor/omnivoice.cpp` уже на месте и стоит на закреплённом коммите форка.
 
-Кроссплатформенный хелпер (поддерживает Windows и Linux): `python -m mita.build.build_omnivoice_cpp --package`. Он сам клонирует форк к закреплённому коммиту, применяет патч из `scripts/patches/`, собирает и проверяет бинарники через `--help`; `--package` дополнительно укладывает результат в `build/windows-x64/`.
+Кроссплатформенный хелпер (поддерживает Windows и Linux): `python -m mita.build.build_omnivoice_cpp --package`. Он сам клонирует форк `lynvael/omnivoice.cpp` (ветка `mita`) на закреплённый SHA, собирает и проверяет бинарники через `--help`; никаких патчей не применяет. `--package` дополнительно укладывает результат в `build/windows-x64/` и пишет `VERSION.txt`. Флаги: `--vendor-dir`, `--build-dir`, `--package [DIR]`, `--cpu` (сборка без Vulkan), `--fresh`, `--install-deps`, `--jobs`, `--skip-verify`.
 
 ## Сборка Linux (Ubuntu/Debian 22.04/24.04)
 
@@ -119,11 +152,10 @@ sudo apt-get install -y vulkan-tools   # необязательно: vulkaninfo 
 Пакет `glslc` есть в Ubuntu 24.04; в 22.04 его нет, там собирайте shaderc из исходников или берите более свежий дистрибутив.
 
 ```
-git clone --recurse-submodules https://github.com/ServeurpersoCom/omnivoice.cpp.git
+git clone --recurse-submodules https://github.com/lynvael/omnivoice.cpp.git
 cd omnivoice.cpp
-git checkout c86095415d1b5d7983f8892799e0992a9dbce5e9
+git checkout mita  # или закреплённый коммит: git checkout bb78480212d88ba88463d3445109caacb5be68ea
 git submodule update --init --recursive
-git apply <путь-к-репозиторию>/scripts/patches/omnivoice.cpp-mita-decode-only.patch
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON
 cmake --build build -j"$(nproc)"
 ```
@@ -145,5 +177,5 @@ cmake --build build -j"$(nproc)"
 - CUDA toolkit не нужен: бэкенд один, Vulkan.
 - Для Vulkan-бэкенда на этапе сборки нужны `shaderc`/`glslc` и `spirv-headers`.
 - Windows-бинарники динамически связаны с DLL рантайма MSYS2; в `windows-x64/` все нужные DLL уже лежат. Если распространяете свою пересборку, кладите DLL в тот же каталог, что и бинарники.
-- Провенанс: форк-коммит `c860954...`, ggml `9b044a1...`, патч `scripts/patches/omnivoice.cpp-mita-decode-only.patch`. Версия и контрольные суммы в `windows-x64/VERSION.txt` и `SHA256SUMS.txt`.
-- Лицензии: omnivoice.cpp и наш патч MIT; DLL рантайма MSYS2 GPL с GCC Runtime Library Exception.
+- Провенанс: форк `lynvael/omnivoice.cpp`, ветка `mita`, коммит `bb78480...` (база апстрима [ServeurpersoCom/omnivoice.cpp](https://github.com/ServeurpersoCom/omnivoice.cpp) `c860954...`, подмодуль ggml `9b044a1...`). При пересборке хелпер пишет точные коммиты, настройки и дату в `windows-x64/VERSION.txt`, контрольные суммы — в `SHA256SUMS.txt`.
+- Лицензии: форк omnivoice.cpp и его апстрим — MIT; DLL рантайма MSYS2 — GPL с GCC Runtime Library Exception.

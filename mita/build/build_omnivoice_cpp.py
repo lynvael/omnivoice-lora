@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Reproducible build of the patched ServeurpersoCom/omnivoice.cpp fork.
+"""Reproducible build of the lynvael/omnivoice.cpp fork (branch mita).
 
-Usage: python -m mita.build.build_omnivoice_cpp [--package [DIR]] [--cpu] [--reapply] [--fresh] [--install-deps]
+Usage: python -m mita.build.build_omnivoice_cpp [--vendor-dir DIR] [--build-dir DIR]
+       [--package [DIR]] [--cpu] [--fresh] [--install-deps] [--jobs N] [--skip-verify]
 
-Clones vendor/omnivoice.cpp at a pinned commit, applies the fork patch, builds with
-Ninja Release (Vulkan by default), verifies usage banners; never runs `git commit`.
+Clones vendor/omnivoice.cpp from the fork at a pinned commit (no patch is applied),
+builds with Ninja Release (Vulkan by default), and verifies usage banners. Never runs
+`git commit`; the pinned tree is expected to be clean (local edits are warned about).
 """
 
 import argparse
@@ -17,8 +19,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPO_URL = "https://github.com/ServeurpersoCom/omnivoice.cpp.git"
-PINNED_SHA = "c86095415d1b5d7983f8892799e0992a9dbce5e9"
+REPO_URL = "https://github.com/lynvael/omnivoice.cpp.git"
+FORK_SLUG = "lynvael/omnivoice.cpp"
+FORK_BRANCH = "mita"
+PINNED_SHA = "bb78480212d88ba88463d3445109caacb5be68ea"
+# Provenance only: upstream project and base commit the fork is derived from.
+UPSTREAM_URL = "https://github.com/ServeurpersoCom/omnivoice.cpp.git"
+UPSTREAM_SLUG = "ServeurpersoCom/omnivoice.cpp"
+UPSTREAM_SHA = "c86095415d1b5d7983f8892799e0992a9dbce5e9"
 # Recorded ggml submodule commit at PINNED_SHA; only needed for shallow-fetch fallback
 GGML_SHA = "9b044a1dabb929ba14444fab3fdff5ddebe067ee"
 
@@ -26,7 +34,6 @@ IS_WINDOWS = sys.platform == "win32"
 EXE_SUFFIX = ".exe" if IS_WINDOWS else ""
 
 ROOT = Path(__file__).resolve().parents[2]
-PATCH_FILE = ROOT / "scripts" / "patches" / "omnivoice.cpp-mita-decode-only.patch"
 
 BINARIES = ["omnivoice-tts", "tts-server", "quantize", "omnivoice-codec"]
 
@@ -73,30 +80,6 @@ def sha256_file(path: Path):
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
-
-
-def porcelain_paths(vendor: Path):
-    """Files git reports as modified/untracked in the fork tree."""
-    rc = subprocess.run(["git", "-C", str(vendor), "status", "--porcelain"],
-                        capture_output=True, text=True)
-    paths = set()
-    for line in rc.stdout.splitlines():
-        p = line[3:].strip()
-        if " -> " in p:  # rename: keep the new name
-            p = p.split(" -> ")[-1]
-        paths.add(p.replace("\\", "/"))
-    return paths
-
-
-def patch_fileset():
-    """Source paths touched by the fork patch, parsed from its diff headers."""
-    paths = set()
-    for line in PATCH_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
-        if line.startswith("diff --git a/"):
-            rest = line[len("diff --git a/"):]
-            a, _, _b = rest.partition(" b/")
-            paths.add(a)
-    return paths
 
 
 def install_deps():
@@ -147,13 +130,17 @@ def tree_warnings(vendor: Path):
                               capture_output=True, text=True).stdout.strip()
         if head != GGML_SHA:
             print(f"[warn] ggml submodule at {head or '?'}, expected {GGML_SHA} "
-                  "(patch verified against the expected commit); consider:\n"
+                  "(pinned commit expects this submodule commit); consider:\n"
                   f"       git -C {vendor} submodule update --init --recursive")
-    unexpected = porcelain_paths(vendor) - patch_fileset()
-    if unexpected:
-        print("[warn] vendor tree has modifications outside the fork patch:\n  "
-              + "\n  ".join(sorted(unexpected))
-              + "\n       (the patched files themselves are expected)")
+    status = subprocess.run(["git", "-C", str(vendor), "status", "--porcelain"],
+                            capture_output=True, text=True).stdout
+    dirty = [line for line in status.splitlines() if line.strip()]
+    if dirty:
+        print("[warn] fork working tree has local modifications/untracked files that "
+              f"diverge from pinned commit {PINNED_SHA[:12]}:\n  "
+              + "\n  ".join(dirty)
+              + "\n       (the build will include these local edits; commit them to the "
+                "fork if they should be part of the pinned state)")
 
 
 def ensure_clone(vendor: Path):
@@ -162,9 +149,10 @@ def ensure_clone(vendor: Path):
             die(f"{vendor} exists but is not a git checkout; remove it or point --vendor-dir elsewhere")
         head = git(vendor, "rev-parse", "HEAD", capture_output=True, text=True).stdout.strip()
         if head != PINNED_SHA:
-            die(f"{vendor} HEAD is {head or '?'} but the patch is verified against {PINNED_SHA}.\n"
-                f"  To move deliberately: git -C {vendor} fetch --depth 1 origin {PINNED_SHA} "
-                f"&& git -C {vendor} checkout {PINNED_SHA}")
+            die(f"{vendor} HEAD is {head or '?'} but builds are pinned to {PINNED_SHA}.\n"
+                f"  To move deliberately (origin should be {REPO_URL}):\n"
+                f"    git -C {vendor} fetch --depth 1 origin {PINNED_SHA} "
+                f"&& git -C {vendor} checkout --detach {PINNED_SHA}")
         print(f"[ok] {vendor} at pinned {PINNED_SHA[:12]}")
         tree_warnings(vendor)
         return
@@ -174,6 +162,8 @@ def ensure_clone(vendor: Path):
     head = git(vendor, "rev-parse", "HEAD", capture_output=True, text=True).stdout.strip()
     if head != PINNED_SHA:
         # Default-branch tip moved since pinning: fetch the pinned commit directly.
+        print(f"[..] default-branch tip {head[:12] or '?'} != pinned {PINNED_SHA[:12]}; "
+              "fetching pinned commit")
         rc = git(vendor, "fetch", "--depth", "1", "origin", PINNED_SHA)
         if rc.returncode != 0:
             die(f"cannot fetch pinned SHA {PINNED_SHA} from origin")
@@ -191,37 +181,6 @@ def ensure_clone(vendor: Path):
     if head != PINNED_SHA:
         die(f"post-clone HEAD {head} != pinned {PINNED_SHA}")
     print(f"[ok] cloned {REPO_URL} @ {PINNED_SHA[:12]}")
-
-
-def patch_state(vendor: Path):
-    """Return 'applied' | 'clean' | 'conflict' for the fork patch."""
-    rev = git(vendor, "apply", "--reverse", "--check", str(PATCH_FILE), capture_output=True)
-    if rev.returncode == 0:
-        return "applied"
-    fwd = git(vendor, "apply", "--check", str(PATCH_FILE), capture_output=True)
-    return "clean" if fwd.returncode == 0 else "conflict"
-
-
-def apply_patch(vendor: Path, reapply: bool):
-    state = patch_state(vendor)
-    if state == "applied":
-        if not reapply:
-            print("[ok] fork patch already applied (use --reapply to redo)")
-            return
-        print("[..] --reapply: reverting then re-applying")
-        if git(vendor, "apply", "--reverse", str(PATCH_FILE)).returncode != 0:
-            die("reverse-apply failed; tree is not in the expected patched state")
-        state = "clean"
-    if state == "conflict":
-        die("patch does not apply to this tree: the fork files carry local edits that "
-            "neither match nor reverse cleanly.\n"
-            "  Inspect:   git -C " + str(vendor) + " status / diff\n"
-            "  Recover:   git -C " + str(vendor) + " checkout -- src/  (discards ALL vendor-local\n"
-            "             edits, then re-run this script), or re-clone the fork.\n"
-            "  Note:      --reapply only works on a fully patched tree; it cannot fix conflicts.")
-    if git(vendor, "apply", str(PATCH_FILE)).returncode != 0:
-        die("git apply failed")
-    print(f"[ok] applied {PATCH_FILE.name}")
 
 
 def toolchain(vulkan: bool):
@@ -298,13 +257,12 @@ def write_version_txt(pkg: Path, vulkan: bool, cxx: str):
 
     tool = first_line([cxx, "--version"]) or "?"
     cmake_ver = first_line(["cmake", "--version"]) or "?"
-    patch_sha = sha256_file(PATCH_FILE)
     lines = [
-        "omnivoice.cpp (ServeurpersoCom) + omnivoice-lora fork patch",
-        f"upstream:   {REPO_URL}",
+        f"omnivoice.cpp fork ({FORK_SLUG}, branch {FORK_BRANCH})",
+        f"fork:       {REPO_URL.removesuffix('.git')}",
         f"commit:     {PINNED_SHA}",
+        f"upstream:   {UPSTREAM_SLUG} @ {UPSTREAM_SHA}",
         f"ggml:       {GGML_SHA}",
-        f"patch:      {PATCH_FILE.name} (sha256 {patch_sha})",
         f"backend:    {'Vulkan (GGML_VULKAN=ON)' if vulkan else 'CPU (GGML_VULKAN=OFF)'}",
         f"compiler:   {tool}",
         f"cmake:      {cmake_ver}",
@@ -317,7 +275,7 @@ def write_version_txt(pkg: Path, vulkan: bool, cxx: str):
     else:
         lines.append("runtime:    system libstdc++/glibc; Vulkan loader via system libvulkan")
     lines.append("rebuild:    python -m mita.build.build_omnivoice_cpp --package "
-                 "(see the patch file header for prerequisites)")
+                 "(clones the fork at the pinned commit; no patch needed)")
     (pkg / "VERSION.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -365,7 +323,6 @@ def main():
     ap.add_argument("--vendor-dir", default=str(ROOT / "vendor" / "omnivoice.cpp"))
     ap.add_argument("--build-dir", default=None, help="default: <vendor-dir>/build")
     ap.add_argument("--cpu", action="store_true", help="build without the Vulkan backend (GGML_VULKAN=OFF)")
-    ap.add_argument("--reapply", action="store_true", help="force re-apply of the fork patch")
     ap.add_argument("--fresh", action="store_true", help="delete the build directory before configuring")
     ap.add_argument("--install-deps", action="store_true",
                     help="install toolchain packages (Windows: pacman; Linux: apt, root only)")
@@ -383,12 +340,8 @@ def main():
     if args.install_deps:
         install_deps()
 
-    if not PATCH_FILE.exists():
-        die(f"patch file missing: {PATCH_FILE}")
-
     which_or_die("git", "Git for Windows" if IS_WINDOWS else "git package")
     ensure_clone(vendor)
-    apply_patch(vendor, args.reapply)
 
     cc, cxx, prefix, sysroot = toolchain(vulkan)
     if args.fresh:
@@ -444,7 +397,9 @@ def main():
         pkg = Path(args.package).resolve() if args.package else (ROOT / "build" / default_pkg_name()).resolve()
         package(build, pkg, vulkan, cxx, sysroot)
 
-    print("\nDone. No git commits were made; the fork tree carries the patch as uncommitted changes.")
+    print(f"\nDone. Built {REPO_URL} at pinned {PINNED_SHA[:12]}; no patch applied and no "
+          "git commits were made. The vendor tree is expected to be clean (local edits, if any, "
+          "were warned about above).")
 
 
 if __name__ == "__main__":

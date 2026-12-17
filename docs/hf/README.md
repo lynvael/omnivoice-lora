@@ -17,13 +17,13 @@ tags:
 
 Личная некоммерческая дообученная модель OmniVoice: говорит по-русски голосом Миты из MiSide (русская озвучка DreamCast). Один диктор, один instruct-тег `mita`, язык `ru`. Модели в форматах HF и GGUF, готовые бинарники для Windows x64.
 
-Исходный код, скрипты и патчи: [github.com/lynvael/omnivoice-lora](https://github.com/lynvael/omnivoice-lora). Модели и карточка: [huggingface.co/illeniumx/omnivoice-mita-lora](https://huggingface.co/illeniumx/omnivoice-mita-lora).
+Исходный код и скрипты: [github.com/lynvael/omnivoice-lora](https://github.com/lynvael/omnivoice-lora). Модели и карточка: [huggingface.co/illeniumx/omnivoice-mita-lora](https://huggingface.co/illeniumx/omnivoice-mita-lora).
 
 ## Модель
 
 База: [k2-fsa/OmniVoice](https://huggingface.co/k2-fsa/OmniVoice) 0.2.1 — LLM-бэкбон Qwen3-0.6B и аудиокодек Higgs Audio v2 (24 кГц). Дообучение: LoRA r=16, слитая с базой (усреднение чекпоинтов 300/400/500, `soup-345`). Данные: 612 клипов реплик Миты, 16.47 минуты (582 train + 30 dev).
 
-`instruct="mita"` — текстовый префикс `<|lang_start|>ru<|lang_end|><|instruct_start|>mita<|instruct_end|>`, не отдельный токен и не веса. Апстримный OmniVoice сверяет тег с закрытым белым списком и отвергает `mita`, поэтому рантайм патчит список в памяти: Python — `vd._INSTRUCT_ALL_VALID |= {"mita"}` (строго `|=`, не `=`), C++ — патч вшит в бинарники из `build/`. Митой делает слияние только тег `mita`; любой другой instruct-тег даёт не-Миту.
+`instruct="mita"` — текстовый префикс `<|lang_start|>ru<|lang_end|><|instruct_start|>mita<|instruct_end|>`, не отдельный токен и не веса. Апстримный OmniVoice сверяет тег с закрытым белым списком и отвергает `mita`, поэтому рантайм патчит список в памяти: Python — `vd._INSTRUCT_ALL_VALID |= {"mita"}` (строго `|=`, не `=`), C++ — доработка вшита в бинарники из `build/`. Митой делает слияние только тег `mita`; любой другой instruct-тег даёт не-Миту.
 
 ## Содержимое репозитория
 
@@ -32,11 +32,11 @@ tags:
 | `models_compact/` | 1.327 GB | HF-формат: fp16 LLM + decode-only аудио-токенизатор |
 | `models_compact_pruned/` | 1.232 GB | То же, но с урезанным текстовым словарём |
 | `models_gguf/` | ~2.19 GB | GGUF для omnivoice.cpp: F16 / Q8_0 / Q4_K_M + F32-токенизатор |
-| `build/` | — | Пропатченные бинарники Windows x64 и [`build/README.md`](build/README.md) |
+| `build/` | — | Бинарники форка Windows x64 и [`build/README.md`](build/README.md) |
 
 `models_compact/`: LLM в fp16, аудио-токенизатор урезан до decode-пути. Энкодер (HuBERT/DAC) удалён: `encode()` недоступен, референсное аудио модель не кодирует; заранее закодированный RVQ-промт принимается. fp16 не изменил звук: все 20 wav оценочного набора совпали с fp32 по sha256. Файл `LICENSE` токенизатора лежит внутри `audio_tokenizer/`. `models_compact_pruned/` — то же, но текстовый словарь урезан со 151 676 до 106 438 токенов (кириллица, латиница, ASCII, пунктуация, 33 специальных токена); строки эмбеддингов скопированы перестановкой, без арифметики.
 
-`models_gguf/`: F16 (опорный, без квантизации), Q8_0 (рекомендуемый по умолчанию), Q4_K_M (самый маленький, послушайте перед внедрением) и F32-токенизатор (обязателен, decode-only). Базовые GGUF конвертированы из `models_compact_pruned/` и несут урезанный словарь (106 438 токенов) внутри себя. Файлы рассчитаны на пропатченный форк [ServeurpersoCom/omnivoice.cpp](https://github.com/ServeurpersoCom/omnivoice.cpp), а не на обычный llama.cpp/llama-server: там нет архитектуры OmniVoice, а пропатченный рантайм в `build/` принимает `mita` и decode-only токенизатор. Утилита `quantize` не кванризует `omnivoice-tokenizer` по-настоящему (получается лишь F32→F16-каст), поэтому токенизатор отдаётся только в F32; квантизации подвергаются базовые GGUF.
+`models_gguf/`: F16 (опорный, без квантизации), Q8_0 (рекомендуемый по умолчанию), Q4_K_M (самый маленький, послушайте перед внедрением) и F32-токенизатор (обязателен, decode-only). Базовые GGUF конвертированы из `models_compact_pruned/` и несут урезанный словарь (106 438 токенов) внутри себя. Файлы рассчитаны на форк [lynvael/omnivoice.cpp](https://github.com/lynvael/omnivoice.cpp) (ветка `mita`; база апстрима — [ServeurpersoCom/omnivoice.cpp](https://github.com/ServeurpersoCom/omnivoice.cpp)), а не на обычный llama.cpp/llama-server: там нет архитектуры OmniVoice, а рантайм из `build/` принимает `mita` и decode-only токенизатор. Утилита `quantize` не кванризует `omnivoice-tokenizer` по-настоящему (получается лишь F32→F16-каст), поэтому токенизатор отдаётся только в F32; квантизации подвергаются базовые GGUF.
 
 ## Быстрый старт (Windows)
 
@@ -59,6 +59,8 @@ curl -X POST http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application
 ```
 
 В cmd оборачивайте JSON в двойные кавычки и экранируйте внутренние через `\"`. CLI нормализует пик выхода к 0.5; сервер этой нормализации не делает, громкость у двух путей может отличаться.
+
+Сервер принимает и необязательные поля синтеза: `speed` (0.25–4.0; больше 1 — быстрее; добавьте `"speed": 1.25` в тело запроса), `duration` (секунды, ≤300; точный однократный вывод, перебивает скорость), `num_step`/`steps` и параметры сэмплера (`guidance_scale`, `t_shift`, температуры), а также шумоподавление и чанкинг. В CLI то же через `--speed`, `--duration`, `--steps` и другие флаги. Полная таблица полей, дефолтов и валидации — в [`build/README.md`](build/README.md).
 
 ## Оценка
 
