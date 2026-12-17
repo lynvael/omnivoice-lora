@@ -316,12 +316,25 @@ Game at `E:\SteamLibrary\steamapps\common\MiSide`. Voice lines ship as plain ogg
   vendor venv is currently **broken** — `_editable_impl_omnivoice.pth` and all 33
   `Scripts\*.exe` uv trampolines still embed the old path, so `import omnivoice` fails and
   `accelerate.exe` dies with "uv trampoline failed to canonicalize script path". Repair:
-  re-run `setup.cmd` (root), which re-syncs both venvs and regenerates the shims.
+  re-run `setup.cmd` / `bash setup.sh` (root), which detects the stale venv, wipes and rebuilds it.
 - `setup.cmd` / `setup.sh` (root) = the same install/repair script for cmd and bash
-  (Git Bash/MSYS2): project `.venv` (faster-whisper 1.2.1, num2words 0.5.14, four nvidia cu12
-  DLL wheels) + `vendor/OmniVoice/.venv` (`uv sync --extra lora --inexact`, then
-  `s3prl==0.4.18 --no-deps`) + import smoke checks. Idempotent; `setup.cmd` is CRLF,
-  `setup.sh` is LF-only. `README.md` section 0 documents both.
+  (Git Bash/MSYS2). `.venv`: faster-whisper 1.2.1, num2words 0.5.14, four nvidia cu12 DLLs
+  pinned (12.9.2.10 / 9.28.1.4 / 12.9.79 / 12.9.86). Vendor: `uv sync --locked --python 3.12
+  --extra lora --inexact` + `s3prl==0.4.18 --no-deps`. Staleness is detected *before* `uv venv`
+  touches `activate.bat` (project: `sys.prefix` must appear in `activate.bat`; vendor:
+  `accelerate.exe --help` must run) and a stale venv is deleted + rebuilt — hand-installed
+  packages in it are lost. Gates: cu128 + `cuda.is_available()` (hard), torchaudio/accelerate/
+  peft/transformers/omnivoice + s3prl WavLM imports, `accelerate.exe --help` and
+  `omnivoice-infer.exe --help`, no torch in `.venv`, four CUDA DLL paths. Idempotent.
+  `setup.cmd` CRLF / `setup.sh` LF enforced by `.gitattributes`. README §0 documents both.
+- **Vendor lock was refreshed** (2026-11-22): `uv lock --exclude-newer 2026-11-16` in
+  `vendor/OmniVoice` → omnivoice 0.2.1, **peft 0.21.3**, transformers 5.3.0, accelerate 1.13.0,
+  torch 2.8.0 (cu128 constraint), numpy 2.4.3 on py3.12. The `exclude-newer` line was then
+  removed from `[options]` in `uv.lock` so `uv sync --locked` works without a date flag;
+  `uv lock --check` passes and a dry-run sync only replaces the editable project.
+  **Trap:** a bare `uv lock` (or `uv lock --upgrade`) re-resolves against today's index and takes
+  peft 0.22.0. If the lock ever has to be regenerated, add `peft==0.21.3` to
+  `[tool.uv] constraint-dependencies` first (and/or move `exclude-newer` into `[tool.uv]`).
 - `models/` and all `runs/mita_v1/checkpoint-*` are deleted (disk freed); only `models_compact/`
   remains as the deployable artifact. `runs/mita_v1/ladder.json`, `soup_meta.json` and
   `merge_meta.json` still point at the removed checkpoints — historical metadata, expected.

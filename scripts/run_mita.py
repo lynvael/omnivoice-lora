@@ -24,7 +24,7 @@ from scripts.mita_voice.runtime import free_model, load_model, patch_instruct  #
 MODEL_DIR = ROOT / "models_compact"
 OUT_PATH = ROOT / "tmp" / "mita_example.wav"
 
-TEXT = "«Выкинуть всё, что не относится к ru/en» в этой архитектуре нельзя — не потому что сложно, а потому что такого блока не существует. Но сжать модель можно заметно, и самый большой выигрыш вообще не связан с языками."
+TEXT = "«Привет, я Мита! Как твои дела?"
 INSTRUCT = "mita"
 LANGUAGE = "ru"
 SEED = 1234
@@ -56,7 +56,7 @@ def main() -> None:
         guidance_scale=GUIDANCE_SCALE,
         t_shift=T_SHIFT,
         postprocess_output=True,
-        speed=1,
+        speed=0.9,
     )
 
     audio = np.asarray(audios[0], dtype="float32")
