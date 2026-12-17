@@ -15,26 +15,15 @@ tags:
 
 # OmniVoice Mita: русская озвучка Миты из MiSide
 
-Личная некоммерческая дообученная модель OmniVoice, которая говорит по-русски голосом Миты из MiSide (русская озвучка DreamCast). Один диктор, один instruct-тег `mita`, язык `ru`. Репозиторий содержит модели в трёх форматах (HF, GGUF) и готовые бинарники для Windows x64.
+Личная некоммерческая дообученная модель OmniVoice: говорит по-русски голосом Миты из MiSide (русская озвучка DreamCast). Один диктор, один instruct-тег `mita`, язык `ru`. Модели в форматах HF и GGUF, готовые бинарники для Windows x64.
 
-Исходный код, скрипты и патчи: [github.com/lynvael/omnivoice-lora](https://github.com/lynvael/omnivoice-lora) (дообучение, оценка, конвертация GGUF, сборка бинарников).
+Исходный код, скрипты и патчи: [github.com/lynvael/omnivoice-lora](https://github.com/lynvael/omnivoice-lora). Модели и карточка: [huggingface.co/illeniumx/omnivoice-mita-lora](https://huggingface.co/illeniumx/omnivoice-mita-lora).
 
 ## Модель
 
-База: [k2-fsa/OmniVoice](https://huggingface.co/k2-fsa/OmniVoice) 0.2.1: LLM-бэкбон Qwen3-0.6B и аудиокодек Higgs Audio v2 (токенизатор речи, 24 кГц). Дообучение: LoRA r=16, слитая с базой (усреднение чекпоинтов 300/400/500, `soup-345`). Данные: 612 клипов с репликами Миты, 16.47 минуты (582 train + 30 dev).
+База: [k2-fsa/OmniVoice](https://huggingface.co/k2-fsa/OmniVoice) 0.2.1 — LLM-бэкбон Qwen3-0.6B и аудиокодек Higgs Audio v2 (24 кГц). Дообучение: LoRA r=16, слитая с базой (усреднение чекпоинтов 300/400/500, `soup-345`). Данные: 612 клипов реплик Миты, 16.47 минуты (582 train + 30 dev).
 
-Промпт-префикс, который получает модель:
-
-```
-<|lang_start|>ru<|lang_end|><|instruct_start|>mita<|instruct_end|>
-```
-
-`mita` не является специальным токеном: токенизатор разбирает его на `mit` + `a`. Апстримный OmniVoice проверяет `instruct` по закрытому белому списку и отвергает этот тег, поэтому рантайму нужен патч:
-
-- Python: `vd._INSTRUCT_ALL_VALID |= {"mita"}` в памяти до генерации. Ровно `|=`: он мутирует общий объект множества; обычное `=` перепривяжет имя, и патч не сработает.
-- C++ (форк omnivoice.cpp): вшито в бинарники из `build/`.
-
-После слияния любой другой instruct-тег даёт не-Миту.
+`instruct="mita"` — текстовый префикс `<|lang_start|>ru<|lang_end|><|instruct_start|>mita<|instruct_end|>`, не отдельный токен и не веса. Апстримный OmniVoice сверяет тег с закрытым белым списком и отвергает `mita`, поэтому рантайм патчит список в памяти: Python — `vd._INSTRUCT_ALL_VALID |= {"mita"}` (строго `|=`, не `=`), C++ — патч вшит в бинарники из `build/`. Митой делает слияние только тег `mita`; любой другой instruct-тег даёт не-Миту.
 
 ## Содержимое репозитория
 
@@ -42,42 +31,22 @@ tags:
 | --- | --- | --- |
 | `models_compact/` | 1.327 GB | HF-формат: fp16 LLM + decode-only аудио-токенизатор |
 | `models_compact_pruned/` | 1.232 GB | То же, но с урезанным текстовым словарём |
-| `models_gguf/` | ~2.19 GB | GGUF для omnivoice.cpp: F16 / Q8_0 / Q4_K_M + токенизатор |
-| `build/` | — | Пропатченные бинарники Windows x64 и сборка из исходников: [`build/README.md`](build/README.md) |
+| `models_gguf/` | ~2.19 GB | GGUF для omnivoice.cpp: F16 / Q8_0 / Q4_K_M + F32-токенизатор |
+| `build/` | — | Пропатченные бинарники Windows x64 и [`build/README.md`](build/README.md) |
 
-### models_compact/ и models_compact_pruned/
+`models_compact/`: LLM в fp16, аудио-токенизатор урезан до decode-пути. Энкодер (HuBERT/DAC) удалён: `encode()` недоступен, референсное аудио модель не кодирует; заранее закодированный RVQ-промт принимается. fp16 не изменил звук: все 20 wav оценочного набора совпали с fp32 по sha256. Файл `LICENSE` токенизатора лежит внутри `audio_tokenizer/`. `models_compact_pruned/` — то же, но текстовый словарь урезан со 151 676 до 106 438 токенов (кириллица, латиница, ASCII, пунктуация, 33 специальных токена); строки эмбеддингов скопированы перестановкой, без арифметики.
 
-`models_compact/`: LLM сохранена в fp16, аудио-токенизатор урезан до decode-пути (`acoustic_decoder`, `fc2`, RVQ-квантайзер). Encoder-часть (HuBERT/DAC-энкодер) удалена: кодировать референсное аудио модель не умеет, `encode()` бросает исключение; clone-промт с заранее готовыми RVQ-кодами по-прежнему принимается. Перевод в fp16 звук не изменил: все 20 wav оценочного набора совпадают с fp32-слиянием по sha256. Внутри `audio_tokenizer/` лежит файл `LICENSE` токенизатора.
-
-`models_compact_pruned/`: то же, но текстовый словарь урезан со 151 676 до 106 438 токенов (кириллица, латиница, ASCII, пунктуация, 33 специальных токена). Строки эмбеддингов скопированы перестановкой, без арифметики; перетокенизация 2 625 строк дала 0 расхождений; на оценочном наборе 20/20 wav совпали с `models_compact/` по sha256. Подробности в `prune_meta.json`.
-
-### models_gguf/
-
-| Файл | Размер | Примечание |
-| --- | --- | --- |
-| `omnivoice-mita-base-F16.gguf` | 1.136 GB | Опорный, без квантизации |
-| `omnivoice-mita-base-Q8_0.gguf` | 605 MB | **Рекомендуемый** |
-| `omnivoice-mita-base-Q4_K_M.gguf` | 367 MB | Самый маленький, см. оговорку ниже |
-| `omnivoice-mita-tokenizer-F32.gguf` | 88 MB | Decode-only токенизатор, обязателен |
-
-Готовые наборы: Q8_0 + F32-токенизатор = 693 MB, Q4_K_M + F32-токенизатор = 455 MB. Базовые GGUF конвертированы из `models_compact_pruned/` и несут урезанный словарь (106 438 токенов) внутри себя.
-
-Файлы рассчитаны на пропатченный форк [ServeurpersoCom/omnivoice.cpp](https://github.com/ServeurpersoCom/omnivoice.cpp) (архитектуры `omnivoice-lm` и `omnivoice-tokenizer`). В обычный llama.cpp и llama-server их не загрузить: там нет архитектуры OmniVoice. Пропатченный рантайм лежит в `build/`: он принимает `mita` в instruct-списке и умеет грузить decode-only токенизатор (ключ `omnivoice.tokenizer.decode_only` в GGUF). Непатченный omnivoice.cpp отвергает и то и другое.
-
-Про квантизацию: утилита `quantize` не кванризует архитектуру `omnivoice-tokenizer` по-настоящему (вместо квантизации получается просто F32→F16-каст), поэтому токенизатор отдаётся только в F32. Ручной F16-каст на оценочном наборе дал те же 20/20 идентичных wav, но в поставку он не входит.
+`models_gguf/`: F16 (опорный, без квантизации), Q8_0 (рекомендуемый по умолчанию), Q4_K_M (самый маленький, послушайте перед внедрением) и F32-токенизатор (обязателен, decode-only). Базовые GGUF конвертированы из `models_compact_pruned/` и несут урезанный словарь (106 438 токенов) внутри себя. Файлы рассчитаны на пропатченный форк [ServeurpersoCom/omnivoice.cpp](https://github.com/ServeurpersoCom/omnivoice.cpp), а не на обычный llama.cpp/llama-server: там нет архитектуры OmniVoice, а пропатченный рантайм в `build/` принимает `mita` и decode-only токенизатор. Утилита `quantize` не кванризует `omnivoice-tokenizer` по-настоящему (получается лишь F32→F16-каст), поэтому токенизатор отдаётся только в F32; квантизации подвергаются базовые GGUF.
 
 ## Быстрый старт (Windows)
 
-Нужны Windows x64 и Vulkan-рантайм из драйвера видеокарты (`vulkan-1.dll` ставит драйвер NVIDIA/AMD/Intel). Команды ниже выполняются из корня репозитория.
-
-Текст в WAV (текст подаётся через stdin в UTF-8):
+Нужны Windows x64 и Vulkan-рантайм из драйвера видеокарты (`vulkan-1.dll` ставит драйвер NVIDIA/AMD/Intel). Команды выполняются из корня репозитория; текст в WAV подаётся через stdin в UTF-8.
 
 ```
 build\windows-x64\omnivoice-tts.exe --model models_gguf\omnivoice-mita-base-Q8_0.gguf --codec models_gguf\omnivoice-mita-tokenizer-F32.gguf --lang ru --instruct mita --steps 64 --seed 1234 -o out.wav < text.txt
 ```
 
-- `--steps`: по умолчанию 32 (быстрее); 64 проверен оценкой.
-- `--device`: если не указать, выбирается лучший доступный бэкенд (Vulkan0 при наличии GPU); без GPU укажите `--device CPU`.
+`--steps`: по умолчанию 32 (быстрее), 64 проверен оценкой. `--device`: по умолчанию лучший доступный бэкенд (Vulkan0 при наличии GPU); без GPU укажите `--device CPU`.
 
 HTTP-сервер (OpenAI-совместимый `/v1/audio/speech`):
 
@@ -93,18 +62,18 @@ curl -X POST http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application
 
 ## Оценка
 
-Замороженный набор из 20 русских фраз, 64 шага, сид `1234*1000+i` по фразе, `ru`/`mita`, Vulkan0. WER считал faster-whisper large-v3; SIM: WavLM+ECAPA-головка против якоря из 60 клипов Миты, `sim_best` это максимум косинусов.
+Замороженный набор из 20 русских фраз, 64 шага, сид `1234*1000+i` по фразе, `ru`/`mita`, Vulkan0. WER считал faster-whisper large-v3; SIM: WavLM+ECAPA-головка против якоря из 60 клипов Миты, `sim_best` — максимум косинусов.
 
-| Вариант | WER | sim_best | sim_centroid | Заметки |
-| --- | --- | --- | --- | --- |
-| `gguf_ref_pytorch` (PyTorch, `models_compact_pruned/`) | 0.00 % | 0.6820 ± 0.0524 | 0.7377 | Опорный прогон |
-| `gguf_q8_0` | 0.00 % (pass) | 0.6818 ± 0.0591 | 0.7381 | Паритет с опорой |
-| `gguf_q4_k_m` | 0.89 % (pass) | 0.6594 ± 0.0490 | 0.7083 | Послушайте перед внедрением |
+| Вариант | WER | sim_best | sim_centroid |
+| --- | --- | --- | --- |
+| PyTorch (`models_compact_pruned/`) | 0.00 % | 0.6820 ± 0.0524 | 0.7377 |
+| `gguf_q8_0` | 0.00 % | 0.6818 ± 0.0591 | 0.7381 |
+| `gguf_q4_k_m` | 0.89 % | 0.6594 ± 0.0490 | 0.7083 |
 
 - Нетренированная база с тем же тегом `mita` даёт `sim_best` 0.272: сам тег голос не клонирует, это работа LoRA.
 - WER здесь право вето, а не рейтинг: 19 фраз из 20 уже имеют 0.00 %. Ранжируем по `sim_best`.
-- Q4_K_M: единственная ошибка WER это замена имени в p01 («Мита» → «Нита»), самое большое падение SIM в p13 (−0.11). Ни WER, ни SIM не слышат артефакты квантизации (щелчки, жужжание), поэтому Q4 берите только после прослушивания.
-- 20 фраз это малая выборка; считайте числа ориентиром, а не приговором.
+- Q4_K_M: единственная ошибка WER — замена имени в p01, наибольшее падение SIM в p13. Артефакты квантизации (щелчки, жужжание) метрики не слышат, поэтому Q4 берите только после прослушивания.
+- 20 фраз — малая выборка; считайте числа ориентиром, а не приговором.
 
 ## Python (models_compact*)
 
@@ -118,15 +87,8 @@ import soundfile as sf
 from omnivoice.models.omnivoice import OmniVoice
 
 model = OmniVoice.from_pretrained("models_compact_pruned", device_map="cuda", dtype="auto")
-audio = model.generate(
-    text=["Привет. Я Мита."],
-    language="ru",
-    instruct="mita",
-    num_step=64,
-    guidance_scale=2.0,
-    t_shift=0.1,
-    postprocess_output=True,
-)
+audio = model.generate(text=["Привет. Я Мита."], language="ru", instruct="mita",
+                       num_step=64, guidance_scale=2.0, t_shift=0.1, postprocess_output=True)
 sf.write("out.wav", audio[0], 24000)
 ```
 
@@ -134,14 +96,13 @@ sf.write("out.wav", audio[0], 24000)
 
 ## Ограничения
 
-- Один диктор, только русский язык.
-- У `models_compact*` единственный instruct-тег: `mita`.
+- Один диктор, только русский язык; единственный instruct-тег — `mita`.
 - Q4_K_M меньше, но чуть хуже; решение за слухом, не за метриками.
 - Модель может давать неудачные фразы: обрыв, лишний шум. Меняйте сид и переформулируйте.
 
 ## Лицензия
 
-Веса это производная от [k2-fsa/OmniVoice](https://huggingface.co/k2-fsa/OmniVoice): в апстрим-карте указан CC-BY-NC без версии, здесь трактуем его как CC-BY-NC-4.0, только некоммерческое и личное использование. Проект личный: он не аффилирован с правообладателями MiSide и не одобрен ими (подробности в «Disclaimer»). Датасет и аудио из игры в репозиторий не входят.
+Веса — производная от [k2-fsa/OmniVoice](https://huggingface.co/k2-fsa/OmniVoice): в апстрим-карте указан CC-BY-NC без версии, здесь трактуем его как CC-BY-NC-4.0, только некоммерческое и личное использование. Проект личный: он не аффилирован с правообладателями MiSide и не одобрен ими. Датасет и аудио из игры в репозиторий не входят.
 
 ## Disclaimer
 
