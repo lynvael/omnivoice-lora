@@ -2,6 +2,8 @@
 
 LoRA-дообучение OmniVoice под Миту из MiSide (русская озвучка DreamCast). Датасет, шарды и обученный soup-адаптер уже собраны. Для инференса готова `models_compact\` (fp16, ~1.33 GB). Тренировочные чекпоинты и `models\` удалены ради диска, разделы 3-6 описывают, как их получить заново. Стек: OmniVoice 0.2.1 (commit `08be0b4`), LoRA r=16 на `Qwen/Qwen3-0.6B`, bf16 + SDPA, RTX 3060 Ti 8 GB.
 
+Готовые модели (HF-формат и GGUF), Windows-бинарники и карточка модели: https://huggingface.co/illeniumx/omnivoice-mita-lora (там же папки `models_gguf\` и `build\`).
+
 ## Структура
 
 ```
@@ -17,7 +19,7 @@ vendor\OmniVoice\ исходники + отдельный venv
 
 ## 0. Установка пакетов
 
-Установка — один идемпотентный скрипт в двух вариантах: `setup.cmd` для cmd и `setup.sh` для bash (Git Bash / MSYS2). Запуск из корня проекта:
+Один идемпотентный скрипт установки в двух вариантах: `setup.cmd` для cmd и `setup.sh` для bash (Git Bash / MSYS2). Запуск из корня проекта:
 
 ```cmd
 setup.cmd
@@ -29,11 +31,11 @@ bash setup.sh
 
 Что делает:
 
-- `.venv`: Python 3.12, `faster-whisper==1.2.1`, `num2words==0.5.14`, CUDA 12 DLL (`nvidia-cublas-cu12`, `nvidia-cudnn-cu12`, `nvidia-cuda-runtime-cu12`, `nvidia-cuda-nvrtc-cu12`).
-- `vendor\OmniVoice\.venv`: `uv sync --extra lora --inexact` плюс `s3prl==0.4.18` с `--no-deps`.
-- Smoke-импорт torch и CUDA для vendor-venv, faster-whisper и num2words для project-venv.
+- `.venv`: Python 3.12, `faster-whisper==1.2.1`, `num2words==0.5.14`, CUDA 12 DLL (`nvidia-cublas-cu12==12.9.2.10`, `nvidia-cudnn-cu12==9.28.1.4`, `nvidia-cuda-runtime-cu12==12.9.79`, `nvidia-cuda-nvrtc-cu12==12.9.86`).
+- `vendor\OmniVoice\.venv`: `uv sync --locked --python 3.12 --extra lora --inexact` плюс `s3prl==0.4.18` с `--no-deps`. Версии берутся из закоммиченного `vendor\OmniVoice\uv.lock` (torch 2.8.0+cu128, peft 0.21.3, transformers 5.3.0, accelerate 1.13.0); `--locked` падает, если lock разошёлся с `pyproject.toml`, вместо тихого пере-резолва.
+- Гейты в конце: torch собран с cu128 и видит CUDA; импортируются torchaudio, accelerate, peft, transformers, omnivoice и s3prl WavLM; запускаются `accelerate.exe --help` и `omnivoice-infer.exe --help`; в project-venv проверяются faster-whisper, ctranslate2, отсутствие torch и наличие четырёх CUDA-DLL.
 
-Требования: Windows, `uv` в PATH, ffmpeg в PATH, Python 3.12 (uv скачает сам), ~8 GB свободного диска под vendor-venv. Torch живёт только в vendor-venv, окружения не смешивать. Повторный запуск любого из двух скриптов это штатный способ починить окружение после переноса или переименования папки проекта: скрипт пересоздаёт editable install и console-script шимы.
+Требования: Windows, `uv` в PATH, Python 3.12 (uv скачает сам), ~8 GB свободного диска под vendor-venv; ffmpeg нужен только для извлечения данных (§2), его отсутствие даёт WARN. Torch живёт только в vendor-venv, окружения не смешивать. Повторный запуск любого из двух скриптов это штатный способ починить окружение после переноса или переименования папки: устаревший venv определяется по нерабочим console scripts / `activate.bat`, удаляется и пересобирается целиком; пакеты, поставленные в него вручную, при этом теряются.
 
 Ручной эквивалент: команды внутри `setup.cmd` и `setup.sh`.
 
@@ -139,7 +141,7 @@ set PY=vendor\OmniVoice\.venv\Scripts\python.exe
 
 Размер: ~3.27 GB → ~1.33 GB (-59.4 %).
 
-Каталог `models_compact\` только для инференса. Его нельзя передавать в `merge_lora --base-model`, брать базой для тренировки или указывать в `tokenize_shards --tokenizer-path`: fp16-веса поднимутся обратно, а урезанный токенизатор и маркер переедут в новый артефакт. Мастер-копия остаётся в `models\`, деплоится `models_compact\`. В репозитории лежит уже проверенный экземпляр, раздел нужен для пересборки.
+Каталог `models_compact\` только для инференса. Его нельзя передавать в `merge_lora --base-model`, брать базой для тренировки или указывать в `tokenize_shards --tokenizer-path`: fp16-веса поднимутся обратно, а урезанный токенизатор и маркер переедут в новый артефакт. Мастер-копия остаётся в `models\`: её создаёт merge из адаптера, и только её `build_compact_model.py` читает как `--src`. Деплоится `models_compact\`. В репозитории лежит уже проверенный экземпляр, раздел нужен для пересборки.
 
 ## 7. Запуск модели
 
