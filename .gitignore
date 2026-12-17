@@ -1,8 +1,14 @@
 /.venv/
 /data/
 /models_compact/
+/models_compact_pruned/
+/models_gguf/
 /runs/
 /scripts/logs/
 /tmp/
 /vendor/
 /logs/
+__pycache__/
+/eval/audio/
+/eval/results/
+/**/__pycache__/**

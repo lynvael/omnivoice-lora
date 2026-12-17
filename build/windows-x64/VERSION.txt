@@ -1,0 +1,12 @@
+omnivoice.cpp (ServeurpersoCom) + omnivoice-lora fork patch
+upstream:   https://github.com/ServeurpersoCom/omnivoice.cpp.git
+commit:     c86095415d1b5d7983f8892799e0992a9dbce5e9
+ggml:       9b044a1dabb929ba14444fab3fdff5ddebe067ee
+patch:      omnivoice.cpp-mita-decode-only.patch (sha256 76e9000baa86d4d5684662782d456ebde4d6414b522f9a934c8960ea37861cbb)
+backend:    Vulkan (GGML_VULKAN=ON)
+compiler:   g++.exe (Rev3, Built by MSYS2 project) 16.2.0
+cmake:      cmake version 4.4.2
+built:      2026-12-17
+platform:   windows-x64
+runtime:    MSYS2 ucrt64 DLLs included in this directory; vulkan-1.dll comes from the GPU driver
+rebuild:    python scripts/build_omnivoice_cpp.py --package (see the patch file header for prerequisites)

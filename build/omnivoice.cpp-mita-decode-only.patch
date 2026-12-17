@@ -1,0 +1,130 @@
+# omnivoice.cpp fork patch: mita instruct allowlist + decode-only tokenizer GGUF
+# Pinned to ServeurpersoCom/omnivoice.cpp @ c86095415d1b5d7983f8892799e0992a9dbce5e9
+# (ggml submodule 9b044a1dabb929ba14444fab3fdff5ddebe067ee). No upstream commit.
+#
+# 1. src/voice-design.h  — voice_design_init() adds "mita" to all_valid only
+#    (no conflict category, no translation): instruct="mita" passes through
+#    verbatim, mirroring the Python runtime patch _INSTRUCT_ALL_VALID |= {"mita"}.
+# 2. src/pipeline-codec.{h,cpp} — GGUF KV omnivoice.tokenizer.decode_only = true
+#    selects a decode-only load: RVQ + fc2 + DAC decoder load, fc / DAC encoder /
+#    semantic encoder / HuBERT stack are skipped (tensors absent from compact
+#    tokenizer GGUFs). pipeline_codec_encode() then refuses cleanly (logged error,
+#    empty result) so ov_extract_voice_ref / voice-clone registration fail gracefully.
+#    Stock full-tokenizer GGUFs (flag absent -> false) load exactly as before.
+#
+# Apply from the fork root:  git apply scripts/patches/omnivoice.cpp-mita-decode-only.patch
+
+diff --git a/src/pipeline-codec.cpp b/src/pipeline-codec.cpp
+index 1df8899..fd59f9f 100644
+--- a/src/pipeline-codec.cpp
++++ b/src/pipeline-codec.cpp
+@@ -59,6 +59,10 @@ bool pipeline_codec_load(PipelineCodec * pc, const char * gguf_path, BackendPair
+         return false;
+     }
+ 
++    // Decode-only tokenizer GGUF (written by our compact-tokenizer converter):
++    // encoder-side tensors are absent, load the decode path only.
++    pc->decode_only = gf_get_bool(pc->gguf, "omnivoice.tokenizer.decode_only");
++
+     // RVQ: 8 codebooks * 5 tensors (embed + project_in w/b + project_out w/b)
+     // = 40, plus fc2 weight + bias and fc weight + bias = 44. We pad to 64 for headroom.
+     wctx_init(&pc->wctx, 64);
+@@ -79,13 +83,18 @@ bool pipeline_codec_load(PipelineCodec * pc, const char * gguf_path, BackendPair
+         return false;
+     }
+ 
+-    pc->fc_w = gf_load_tensor(&pc->wctx, pc->gguf, "fc.weight");
+-    pc->fc_b = gf_load_tensor_f32(&pc->wctx, pc->gguf, "fc.bias");
+-    if (!pc->fc_w || !pc->fc_b) {
+-        ov_log(OV_LOG_ERROR, "[PipelineCodec] missing fc.weight or fc.bias");
+-        wctx_free(&pc->wctx);
+-        gf_close(&pc->gguf);
+-        return false;
++    // fc belongs to the encode path only. gf_load_tensor throws on a missing
++    // tensor, so the decode-only GGUF must skip the load entirely rather than
++    // rely on the null check below.
++    if (!pc->decode_only) {
++        pc->fc_w = gf_load_tensor(&pc->wctx, pc->gguf, "fc.weight");
++        pc->fc_b = gf_load_tensor_f32(&pc->wctx, pc->gguf, "fc.bias");
++        if (!pc->fc_w || !pc->fc_b) {
++            ov_log(OV_LOG_ERROR, "[PipelineCodec] missing fc.weight or fc.bias");
++            wctx_free(&pc->wctx);
++            gf_close(&pc->gguf);
++            return false;
++        }
+     }
+ 
+     if (!wctx_alloc(&pc->wctx, backend)) {
+@@ -103,6 +112,22 @@ bool pipeline_codec_load(PipelineCodec * pc, const char * gguf_path, BackendPair
+         return false;
+     }
+ 
++    // Decode-only GGUF ends here: everything below (DAC encoder, semantic
++    // encoder, HuBERT feature stack) is the encode path and its tensors are
++    // absent from the file. pipeline_codec_free stays safe on the zeroed
++    // encoder modules; pipeline_codec_encode refuses decode-only pipelines.
++    if (pc->decode_only) {
++        gf_close(&pc->gguf);
++        ov_log(OV_LOG_INFO, "[PipelineCodec] Loaded decode-only codec: sr=%d hop=%d backend=%s (encode disabled)",
++               pc->sample_rate, pc->hop_length, ggml_backend_name(backend));
++        pc->sched = backend_sched_new(bp, 4096);
++        if (!pc->sched) {
++            pipeline_codec_free(pc);
++            return false;
++        }
++        return true;
++    }
++
+     // DAC encoder mirrors the same private weight ctx pattern. It is the
+     // counterpart of the decoder used during the encode side of the codec
+     // pipeline (waveform -> latent), and reuses the same load helpers.
+@@ -362,6 +387,12 @@ std::vector<int32_t> pipeline_codec_encode(PipelineCodec * pc,
+                                            const float *   audio_24k,
+                                            int             n_samples,
+                                            const char *    dump_dir) {
++    if (pc->decode_only || !pc->fc_w || !pc->fc_b) {
++        ov_log(OV_LOG_ERROR,
++               "[PipelineCodec] encode unavailable: decode-only tokenizer GGUF carries no encoder weights "
++               "(fc / DAC encoder / semantic encoder / HuBERT)");
++        return {};
++    }
+     if (n_samples <= 0) {
+         return {};
+     }
+diff --git a/src/pipeline-codec.h b/src/pipeline-codec.h
+index 8608343..c2d2a25 100644
+--- a/src/pipeline-codec.h
++++ b/src/pipeline-codec.h
+@@ -57,6 +57,13 @@ struct PipelineCodec {
+     ggml_backend_t       backend;
+     ggml_backend_sched_t sched;
+ 
++    // Decode-only tokenizer GGUF (KV omnivoice.tokenizer.decode_only = true):
++    // the encoder side (fc, DAC encoder, semantic encoder, HuBERT stack) is
++    // absent from the file. The decode path (RVQ + fc2 + DAC decoder) loads
++    // fully; pipeline_codec_encode() refuses with a logged error instead of
++    // touching null weights. False for stock full-tokenizer GGUFs.
++    bool decode_only;
++
+     // Audio metadata read from GGUF KV
+     int sample_rate;  // 24000
+     int hop_length;   // 960 (cumulative DAC upsample stride)
+diff --git a/src/voice-design.h b/src/voice-design.h
+index 00aae07..d023f10 100644
+--- a/src/voice-design.h
++++ b/src/voice-design.h
+@@ -209,6 +209,14 @@ static void voice_design_init(VoiceDesign * vd) {
+     add_pairs(style, sizeof(style) / sizeof(style[0]));
+     add_flat(accents, sizeof(accents) / sizeof(accents[0]), false);
+     add_flat(dialects, sizeof(dialects) / sizeof(dialects[0]), true);
++
++    // Project-local extension (omnivoice-lora): accept the fine-tuned speaker
++    // tag "mita" verbatim, mirroring the Python runtime patch
++    // `vd._INSTRUCT_ALL_VALID |= {"mita"}`. Deliberately NOT a member of any
++    // mutually exclusive category and not in valid_en/valid_zh: it never
++    // conflicts with other items, never gets translated, and passes through
++    // voice_design_normalize unchanged.
++    vd->all_valid.insert("mita");
+ }
+ 
+ // Whitespace strip (ASCII space and tab only, matching Python str.strip on
