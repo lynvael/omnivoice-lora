@@ -16,9 +16,10 @@ build/
 │   ├── *.dll                  рантайм MSYS2 (укомплектован)
 │   ├── VERSION.txt            версия и коммит исходников
 │   └── SHA256SUMS.txt         контрольные суммы файлов
-├── omnivoice.cpp-mita-decode-only.patch
 └── README.md
 ```
+
+Патч `omnivoice.cpp-mita-decode-only.patch` и скрипты проекта (`scripts/setup.sh`, `scripts/cmake_omivoice_lora.bash`, `scripts/publish_hf.sh`) живут в [репозитории GitHub](https://github.com/lynvael/omnivoice-lora); в папке `build/` их нет.
 
 Источник: форк-коммит `c86095415d1b5d7983f8892799e0992a9dbce5e9` (подмодуль ggml `9b044a1dabb929ba14444fab3fdff5ddebe067ee`) плюс патч ниже. Бэкенд: Vulkan.
 
@@ -37,7 +38,7 @@ build/
 
 ## Патч
 
-`omnivoice.cpp-mita-decode-only.patch` применяется к закреплённому коммиту и меняет три вещи:
+Патч `scripts/patches/omnivoice.cpp-mita-decode-only.patch` (репозиторий GitHub) применяется к закреплённому коммиту и меняет три вещи:
 
 1. `src/voice-design.h`: `"mita"` добавляется в белый список instruct-тегов. Тег проходит как есть, в конфликтные категории не входит. Это C++-эквивалент питоновского `vd._INSTRUCT_ALL_VALID |= {"mita"}`.
 2. `src/pipeline-codec.{h,cpp}`: загрузка decode-only токенизатора GGUF. Ключ `omnivoice.tokenizer.decode_only = true` отключает encoder-часть (fc, DAC-энкодер, semantic-энкодер, HuBERT); грузятся только RVQ + fc2 + декодер. `pipeline_codec_encode()` вместо обращения к пустым весам отдаёт понятную ошибку.
@@ -88,22 +89,22 @@ git clone --recurse-submodules https://github.com/ServeurpersoCom/omnivoice.cpp.
 cd omnivoice.cpp
 git checkout c86095415d1b5d7983f8892799e0992a9dbce5e9
 git submodule update --init --recursive
-git apply ../build/omnivoice.cpp-mita-decode-only.patch
+git apply <путь-к-репозиторию>/scripts/patches/omnivoice.cpp-mita-decode-only.patch
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON -DCMAKE_C_COMPILER=C:/msys64/ucrt64/bin/gcc.exe -DCMAKE_CXX_COMPILER=C:/msys64/ucrt64/bin/g++.exe -DCMAKE_PREFIX_PATH=C:/msys64/ucrt64
 cmake --build build -j 16
 ```
 
-Строка `git apply` предполагает, что клон лежит рядом с папкой `build/` этого репозитория; иначе укажите полный путь к `omnivoice.cpp-mita-decode-only.patch`. Результат: `build/omnivoice-tts.exe`, `build/tts-server.exe`, `build/omnivoice-codec.exe`, `build/quantize.exe`.
+`<путь-к-репозиторию>` — локальный клон этого проекта: патч лежит в `scripts/patches/` репозитория GitHub, в HF-папке `build/` его нет. Результат: `build/omnivoice-tts.exe`, `build/tts-server.exe`, `build/omnivoice-codec.exe`, `build/quantize.exe`.
 
-Готовый вариант ручной пересборки: `cmake_omivoice_lora.bash` (копия в корне проекта и в `build/`). Запуск из корня репозитория:
+Готовый вариант ручной пересборки: `scripts/cmake_omivoice_lora.bash` (есть только в репозитории GitHub). Запуск из корня репозитория:
 
 ```
-bash cmake_omivoice_lora.bash
+bash scripts/cmake_omivoice_lora.bash
 ```
 
 Скрипт повторяет команды выше: настраивает и собирает `vendor/omnivoice.cpp` с теми же флагами (Ninja, Vulkan, MSYS2 gcc). Работает в Git Bash / MSYS2 на Windows; пути в нём MSYS2-шные, для Linux-сборки не годится. Клонированием и патчем он не занимается: предполагает, что дерево `vendor/omnivoice.cpp` уже на месте и пропатчено.
 
-В репозитории проекта есть хелпер `scripts/build_omnivoice_cpp.py` (поддерживает Windows и Linux): он сам клонирует форк к закреплённому коммиту, применяет патч, собирает и проверяет бинарники через `--help`. Флаг `--package` дополнительно укладывает результат в `build/windows-x64/`.
+Кроссплатформенный хелпер (поддерживает Windows и Linux): `python -m mita.build.build_omnivoice_cpp --package`. Он сам клонирует форк к закреплённому коммиту, применяет патч из `scripts/patches/`, собирает и проверяет бинарники через `--help`; `--package` дополнительно укладывает результат в `build/windows-x64/`.
 
 ## Сборка Linux (Ubuntu/Debian 22.04/24.04)
 
@@ -122,7 +123,7 @@ git clone --recurse-submodules https://github.com/ServeurpersoCom/omnivoice.cpp.
 cd omnivoice.cpp
 git checkout c86095415d1b5d7983f8892799e0992a9dbce5e9
 git submodule update --init --recursive
-git apply ../build/omnivoice.cpp-mita-decode-only.patch
+git apply <путь-к-репозиторию>/scripts/patches/omnivoice.cpp-mita-decode-only.patch
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON
 cmake --build build -j"$(nproc)"
 ```
@@ -144,5 +145,5 @@ cmake --build build -j"$(nproc)"
 - CUDA toolkit не нужен: бэкенд один, Vulkan.
 - Для Vulkan-бэкенда на этапе сборки нужны `shaderc`/`glslc` и `spirv-headers`.
 - Windows-бинарники динамически связаны с DLL рантайма MSYS2; в `windows-x64/` все нужные DLL уже лежат. Если распространяете свою пересборку, кладите DLL в тот же каталог, что и бинарники.
-- Провенанс: форк-коммит `c860954...`, ggml `9b044a1...`, патч `omnivoice.cpp-mita-decode-only.patch`. Версия и контрольные суммы в `windows-x64/VERSION.txt` и `SHA256SUMS.txt`.
+- Провенанс: форк-коммит `c860954...`, ggml `9b044a1...`, патч `scripts/patches/omnivoice.cpp-mita-decode-only.patch`. Версия и контрольные суммы в `windows-x64/VERSION.txt` и `SHA256SUMS.txt`.
 - Лицензии: omnivoice.cpp и наш патч MIT; DLL рантайма MSYS2 GPL с GCC Runtime Library Exception.
