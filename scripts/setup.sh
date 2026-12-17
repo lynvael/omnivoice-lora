@@ -8,11 +8,14 @@
 #
 #  Two separate venvs (never mix them):
 #    .venv                          Python 3.12, faster-whisper only, NO torch
+#                                   (managed by root pyproject.toml + uv.lock)
 #    vendor/OmniVoice/.venv         Python 3.12, torch 2.8.0+cu128, omnivoice, peft
+#                                   (managed by vendor/OmniVoice/uv.lock)
 #
 #  Idempotent. If a venv is detected as stale (project folder moved/renamed),
 #  it is deleted and rebuilt - the only reliable way to refresh the console
-#  script shims and the editable install.
+#  script shims and the editable install. Both root and vendor packages come
+#  from committed uv.lock files; --locked fails loudly on drift.
 # ============================================================================
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,6 +24,12 @@ cd "$ROOT"
 if ! command -v uv >/dev/null 2>&1; then
     echo "[ERROR] uv not found on PATH." >&2
     echo "        Install it first: https://docs.astral.sh/uv/" >&2
+    exit 1
+fi
+
+if [ ! -f pyproject.toml ] || [ ! -f uv.lock ]; then
+    echo "[ERROR] root pyproject.toml or uv.lock is missing." >&2
+    echo "        Run 'uv lock' in the project root and retry." >&2
     exit 1
 fi
 
@@ -36,7 +45,7 @@ command -v ffmpeg >/dev/null 2>&1 || \
 VENV_PY=.venv/Scripts/python.exe
 VENDOR_PY=vendor/OmniVoice/.venv/Scripts/python.exe
 
-# --- stale detection must run BEFORE uv venv rewrites activate.bat ---------
+# --- stale detection must run BEFORE uv sync touches activate.bat ----------
 STALE=0
 if [ -f "$VENV_PY" ]; then
     "$VENV_PY" -c "import pathlib,sys; t=(pathlib.Path(sys.prefix)/'Scripts'/'activate.bat').read_text('utf-8',errors='ignore'); sys.exit(0 if sys.prefix.lower() in t.lower() else 1)" || STALE=1
@@ -56,16 +65,11 @@ if [ "$STALE" -eq 1 ]; then
         exit 1
     fi
 fi
-uv venv .venv --python 3.12 --prompt omnivoice-lora --allow-existing
-
-uv pip install --python "$VENV_PY" faster-whisper==1.2.1 num2words==0.5.14
-
-# CTranslate2 (faster-whisper) needs the CUDA 12 runtime DLLs on Windows;
-# mita/data/transcribe_stt.py puts these on PATH itself. Pinned to the set the
-# project was verified with.
-uv pip install --python "$VENV_PY" \
-    nvidia-cublas-cu12==12.9.2.10 nvidia-cudnn-cu12==9.28.1.4 \
-    nvidia-cuda-runtime-cu12==12.9.79 nvidia-cuda-nvrtc-cu12==12.9.86
+# Dependencies (faster-whisper, num2words, huggingface-hub, numpy and the
+# CUDA 12 runtime DLLs for CTranslate2) are declared in pyproject.toml and
+# pinned with their transitive closure in uv.lock. --locked refuses to
+# re-resolve if the two drift apart.
+uv sync --locked --python 3.12
 
 echo "=== [2/3] vendor venv (vendor/OmniVoice/.venv): torch + omnivoice ======"
 if [ "$VSTALE" -eq 1 ]; then
@@ -99,7 +103,7 @@ vendor/OmniVoice/.venv/Scripts/omnivoice-infer.exe --help >/dev/null 2>&1 || {
     exit 1
 }
 
-"$VENV_PY" -c "import importlib.metadata as m, importlib.util, faster_whisper, num2words, ctranslate2; assert importlib.util.find_spec('torch') is None, 'torch leaked into .venv'; print('project venv ok: faster-whisper', m.version('faster-whisper'), '| ctranslate2', m.version('ctranslate2'))"
+"$VENV_PY" -c "import importlib.metadata as m, importlib.util, faster_whisper, num2words, huggingface_hub, ctranslate2; assert importlib.util.find_spec('torch') is None, 'torch leaked into .venv'; print('project venv ok: faster-whisper', m.version('faster-whisper'), '| ctranslate2', m.version('ctranslate2'), '| huggingface-hub', m.version('huggingface-hub'))"
 "$VENV_PY" -c "import pathlib, sys; b = pathlib.Path(sys.prefix)/'Lib'/'site-packages'/'nvidia'; need = ['cublas/bin/cublas64_12.dll', 'cudnn/bin/cudnn64_9.dll', 'cuda_runtime/bin/cudart64_12.dll', 'cuda_nvrtc/bin/nvrtc64_120_0.dll']; miss = [p for p in need if not (b/p).is_file()]; print('cuda dlls ok' if not miss else 'missing CUDA DLLs: ' + ', '.join(miss)); sys.exit(1 if miss else 0)"
 
 echo

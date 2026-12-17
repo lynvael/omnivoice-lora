@@ -1,0 +1,70 @@
+[project]
+name = "omnivoice-lora"
+version = "0.1.0"
+description = "LoRA fine-tuning, evaluation and release tooling for OmniVoice Mita voice cloning"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # STT / WER (mita.eval.wer, mita.data.transcribe_stt)
+    "faster-whisper==1.2.1",
+    "num2words==0.5.14",
+    # Hugging Face Hub CLI for scripts/publish_hf.sh
+    "huggingface-hub==2.4.0",
+    # Audio array handling in mita.* scripts
+    "numpy==2.5.4",
+    # CUDA 12 runtime DLLs for CTranslate2 on Windows; pinned to the verified set
+    "nvidia-cublas-cu12==12.9.2.10",
+    "nvidia-cudnn-cu12==9.28.1.4",
+    "nvidia-cuda-runtime-cu12==12.9.79",
+    "nvidia-cuda-nvrtc-cu12==12.9.86",
+]
+
+[tool.uv]
+# Application project: scripts run as `python -m mita.*` from the repo root,
+# so there is nothing to build or install into the environment.
+package = false
+
+# Transitive versions from the environment the project was verified with.
+# The direct dependencies above are exact pins, but their ranges would pull
+# newer releases (e.g. av 19, ctranslate2 4.9.3) on a fresh resolve. Keep
+# uv.lock reproducing the verified runtime set; bump these deliberately
+# together with a `uv sync` + test run.
+constraint-dependencies = [
+    "anyio==4.16.0",
+    "av==13.1.0",
+    "click==8.5.1",
+    "colorama==0.4.6",
+    "ctranslate2==4.9.0",
+    "filelock==4.2.10",
+    "flatbuffers==25.12.19",
+    "fsspec==2026.9.0",
+    "h11==0.16.0",
+    "hf-xet==1.8.0",
+    "httpcore2==2.16.0",
+    "httpx2==2.16.0",
+    "idna==3.20",
+    "onnxruntime==1.32.0",
+    "packaging==26.3",
+    "protobuf==7.36.2",
+    "pyyaml==6.0.3",
+    "tokenizers==0.23.3",
+    "tqdm==4.70.1",
+    "truststore==0.10.5",
+    "typing-extensions==4.16.0",
+]
+
+[dependency-groups]
+dev = [
+    "pyright>=1.1.414",
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

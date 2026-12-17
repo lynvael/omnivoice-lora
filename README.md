@@ -22,6 +22,7 @@ configs\          конфиги тренировки и данных
 docs\             adr\ (решения), hf\ (карточка HF-репозитория)
 eval\             замороженные данные оценки: фразы, референсы SIM, отчёт
 build\            README.md + windows-x64\ (готовые бинарники)
+pyproject.toml, uv.lock, .python-version — корневой uv-проект: зависимости .venv и версия Python (3.12)
 ```
 
 Артефакты (`data\`, `runs\`, `logs\`, `models\`, `models_compact\`, `models_compact_pruned\`, `models_gguf\`, `tmp\`, `vendor\`, `.venv\`) лежат рядом с кодом и не коммитятся.
@@ -32,8 +33,10 @@ build\            README.md + windows-x64\ (готовые бинарники)
 
 Из корня проекта: `bash scripts/setup.sh`. Требования: Windows, `uv` в PATH (Python 3.12 uv скачает сам), ~8 GB диска под vendor-venv.
 
-- `.venv` — faster-whisper и CUDA-DLL для WER, без torch.
-- `vendor\OmniVoice\.venv` — torch и omnivoice для тренировки и инференса.
+- `.venv` — faster-whisper и CUDA-DLL для WER, без torch. Зависимости объявлены в `pyproject.toml` и зафиксированы в `uv.lock`; `setup.sh` ставит и сверяет их командой `uv sync --locked`.
+- `vendor\OmniVoice\.venv` — torch и omnivoice для тренировки и инференса; ставится из собственного `vendor\OmniVoice\uv.lock`.
+
+Корень — uv-проект: `uv sync --locked` синхронизирует `.venv` с `uv.lock`, `uv run ...` запускает команды в этом окружении.
 
 Повторный запуск скрипта — штатный способ починить устаревший venv после переноса или переименования папки: он пересобирает venv целиком.
 
