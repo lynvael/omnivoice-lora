@@ -12,3 +12,4 @@ __pycache__/
 /eval/audio/
 /eval/results/
 /**/__pycache__/**
+/build/
