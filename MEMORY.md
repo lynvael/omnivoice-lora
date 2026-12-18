@@ -342,8 +342,8 @@ Game at `E:\SteamLibrary\steamapps\common\MiSide`. Voice lines ship as plain ogg
   flag changes.
 - Extraction failure gate is all-or-nothing: a category with 0 manifest rows but present oggs
   passes silently. Duration mapping also lacks a test. Both non-blocking, data verified good.
-- **GitHub repo cleanup (user, 2026-12-18): `build/` removed from git index** (`git rm -r --cached
-  build`, `/build/` added to `.gitignore`; staged deletions, pending commit/push). Local `build/`
+- **GitHub repo cleanup (user, 2026-12-18): `build/` removed from git** (`git rm -r --cached
+  build`, `/build/` added to `.gitignore`; commit `7eed40b`, pushed). Local `build/`
   intact and still uploaded to HF by `publish_hf.sh` (recursive). NOTE: `hf upload` is additive —
   the old flat `build/windows-x64/*.exe` files will stay on HF next to the new `vulkan/`/`cuda/`
   dirs unless deleted there with `hf repo-files`/web UI before publishing the new layout.
