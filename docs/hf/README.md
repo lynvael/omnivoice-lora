@@ -15,7 +15,7 @@ tags:
 
 # OmniVoice Mita: русская озвучка Миты из MiSide
 
-Личная некоммерческая дообученная модель OmniVoice: говорит по-русски голосом Миты из MiSide (русская озвучка DreamCast). Один диктор, один instruct-тег `mita`, язык `ru`. Модели в форматах HF и GGUF, готовые бинарники для Windows x64.
+Личная некоммерческая дообученная модель OmniVoice: говорит по-русски голосом Миты из MiSide (русская озвучка DreamCast). Один диктор, один instruct-тег `mita`, язык `ru`. Модели в форматах HF и GGUF, готовые бинарники для Windows x64 (Vulkan и CUDA).
 
 Исходный код и скрипты: [github.com/lynvael/omnivoice-lora](https://github.com/lynvael/omnivoice-lora). Модели и карточка: [huggingface.co/illeniumx/omnivoice-mita-lora](https://huggingface.co/illeniumx/omnivoice-mita-lora).
 
@@ -32,7 +32,7 @@ tags:
 | `models_compact/` | 1.327 GB | HF-формат: fp16 LLM + decode-only аудио-токенизатор |
 | `models_compact_pruned/` | 1.232 GB | То же, но с урезанным текстовым словарём |
 | `models_gguf/` | ~2.19 GB | GGUF для omnivoice.cpp: F16 / Q8_0 / Q4_K_M + F32-токенизатор |
-| `build/` | — | Бинарники форка Windows x64 и [`build/README.md`](build/README.md) |
+| `build/` | — | Бинарники форка Windows x64 (Vulkan, CUDA) и [`build/README.md`](build/README.md) |
 
 `models_compact/`: LLM в fp16, аудио-токенизатор урезан до decode-пути. Энкодер (HuBERT/DAC) удалён: `encode()` недоступен, референсное аудио модель не кодирует; заранее закодированный RVQ-промт принимается. fp16 не изменил звук: все 20 wav оценочного набора совпали с fp32 по sha256. Файл `LICENSE` токенизатора лежит внутри `audio_tokenizer/`. `models_compact_pruned/` — то же, но текстовый словарь урезан со 151 676 до 106 438 токенов (кириллица, латиница, ASCII, пунктуация, 33 специальных токена); строки эмбеддингов скопированы перестановкой, без арифметики.
 
@@ -40,18 +40,18 @@ tags:
 
 ## Быстрый старт (Windows)
 
-Нужны Windows x64 и Vulkan-рантайм из драйвера видеокарты (`vulkan-1.dll` ставит драйвер NVIDIA/AMD/Intel). Команды выполняются из корня репозитория; текст в WAV подаётся через stdin в UTF-8.
+Нужны Windows x64. Vulkan-пакет (`build\windows-x64\vulkan\`) работает на рантайме из драйвера видеокарты (`vulkan-1.dll` ставит драйвер NVIDIA/AMD/Intel). CUDA-пакет (`build\windows-x64\cuda\`, ~581 MB) дополнительно требует драйвер NVIDIA и Visual C++ Redistributable x64; CUDA-библиотеки уже лежат в пакете. Команды ниже — для Vulkan-пакета; для CUDA-пакета в пути замените `vulkan` на `cuda`. Выполняются из корня репозитория, текст в WAV подаётся через stdin в UTF-8.
 
 ```
-build\windows-x64\omnivoice-tts.exe --model models_gguf\omnivoice-mita-base-Q8_0.gguf --codec models_gguf\omnivoice-mita-tokenizer-F32.gguf --lang ru --instruct mita --steps 64 --seed 1234 -o out.wav < text.txt
+build\windows-x64\vulkan\omnivoice-tts.exe --model models_gguf\omnivoice-mita-base-Q8_0.gguf --codec models_gguf\omnivoice-mita-tokenizer-F32.gguf --lang ru --instruct mita --steps 64 --seed 1234 -o out.wav < text.txt
 ```
 
-`--steps`: по умолчанию 32 (быстрее), 64 проверен оценкой. `--device`: по умолчанию лучший доступный бэкенд (Vulkan0 при наличии GPU); без GPU укажите `--device CPU`.
+`--steps`: по умолчанию 32 (быстрее), 64 проверен оценкой. `--device`: по умолчанию лучший доступный бэкенд (`Vulkan0` в vulkan-пакете, `CUDA0` в cuda-пакете); без GPU укажите `--device CPU`.
 
 HTTP-сервер (OpenAI-совместимый `/v1/audio/speech`):
 
 ```
-build\windows-x64\tts-server.exe --model models_gguf\omnivoice-mita-base-Q8_0.gguf --codec models_gguf\omnivoice-mita-tokenizer-F32.gguf --host 127.0.0.1 --port 8080
+build\windows-x64\vulkan\tts-server.exe --model models_gguf\omnivoice-mita-base-Q8_0.gguf --codec models_gguf\omnivoice-mita-tokenizer-F32.gguf --host 127.0.0.1 --port 8080
 ```
 
 ```

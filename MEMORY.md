@@ -200,7 +200,13 @@ Game at `E:\SteamLibrary\steamapps\common\MiSide`. Voice lines ship as plain ogg
   `--yes`, `--resume`), `scripts/eval_ladder.py` (`--run-dir`, `--reuse`, `--self-test`).
   The launcher's preflight reads one real shard through `WebDatasetReader` — the check that
   catches a missing `GOPEN_REWRITE` before a 20-minute run.
-- Known non-blocking gaps: `check_checkpoint --all` hits a `KeyError` on a *partially written*
+- **No emotion control in OmniVoice.** `instruct` accepts only gender/age/pitch/`whisper`/
+  accents/dialects (`voice_design.py` whitelist) — `happy`/`angry`/etc. raise `ValueError`
+  (upstream issue #78 closed: needs annotated emotion dataset; #312 pace/emotion still open
+  as of 2026-12). Only inline non-verbal tags exist: 13 of them, e.g. `[laughter]`, `[sigh]`,
+  `[question-en]`, `[surprise-oh]`. Models that accept emotion tags in text are Fish Audio
+  S2/S2-Pro/S3 (`[happy]`, `[sad]`, `[angry]`, `[whispering]` — free-form brackets).
+- **Known non-blocking gaps: `check_checkpoint --all` hits a `KeyError` on a *partially written*
   checkpoint (triage-only); `--resume` does not verify accelerate state and accelerate
   `load_state` skips missing files silently (restarts the optimizer while logging "Resumed from
   step N") — so never resume from an `--export` dir, and inspect `optimizer.bin` first.
@@ -292,6 +298,36 @@ Game at `E:\SteamLibrary\steamapps\common\MiSide`. Voice lines ship as plain ogg
 - Measured floor on this box: **~1.05 GB of the 8 GB is already used before torch loads**
   (Windows desktop/other processes), so `device_used` deltas are the honest number, not `nvidia-smi`.
 
+## CUDA build + per-backend packages (2026-12-18)
+- **Toolchain installed** (needed admin; MEMORY's old "no admin" note applied only to the CTranslate2
+  CUDA-DLL workaround): VS 18 Build Tools at `C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools`
+  (MSVC 14.52.37025, cl 19.52.37032, Windows SDK 10.0.26100.0) + CUDA Toolkit **13.5** at
+  `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.5` (nvcc V13.5.79). `CUDA_PATH` is NOT
+  set in the Git Bash env; both helpers auto-discover. CMake/Ninja from `C:\msys64\ucrt64\bin` work
+  inside the vcvars64 env. MSVC `cl.exe` is mandatory for Windows CUDA — nvcc does not accept MinGW gcc.
+- **Layout:** `build/windows-x64/vulkan/` (old flat package moved byte-unchanged; SHA verify OK)
+  and `build/windows-x64/cuda/` (13 files, **580.7 MB / 553.8 MiB** — cublasLt64_13.dll alone is
+  462 MB; size accepted for HF). CUDA package bundles `ggml*.dll` + `cudart64_13.dll` +
+  `cublas64_13.dll` + `cublasLt64_13.dll`; runtime needs NVIDIA driver + **Visual C++ Redistributable
+  x64** (not bundled; imports MSVCP140/VCRUNTIME140/VCRUNTIME140_1/VCOMP140); no MSYS2 DLLs.
+  Built 2026-12-18 (MSVC 14.52, CUDA 13.5, `CMAKE_CUDA_ARCHITECTURES=86`). GPU smoke on the package
+  used `CUDA0` (RTX 3060 Ti, cc 8.6): 1.660 s wav, ~1.55 s wall vs Vulkan 1.690 s / ~1.6 s.
+- **Helper:** `--cuda` (`GGML_CUDA=ON`, default build dir `vendor/omnivoice.cpp/build-cuda`),
+  `--cpu` (`GGML_VULKAN=OFF`), default Vulkan unchanged; `--cpu`/`--cuda` exclusive; `--cuda-arch`
+  default `86` (vendor CMake would otherwise build a fat multi-arch binary; `GGML_NATIVE` does not
+  override explicit `CMAKE_CUDA_ARCHITECTURES`). Default package dir
+  `build/<platform>-<arch>/{vulkan,cpu,cuda}`; explicit `--package DIR` wins. CMakeCache backend
+  conflict guard; `--fresh` refuses `ROOT/build/**` and dirs with VERSION.txt/SHA256SUMS.txt.
+  `--install-deps --cuda` only prints manual prerequisites. Windows CUDA uses `vcvars64.bat`
+  (`vswhere`, env override `VCVARS64`) + nvcc discovery (`CUDA_PATH`/`CUDAToolkit_ROOT`/`CUDA_HOME`,
+  `CUDA/v*` newest numeric, PATH).
+- **Script:** `scripts/cmake_omivoice_lora_cuda.bash` (single consolidated bash script, Windows Git
+  Bash/MSYS2 + Linux; env `CUDA_ARCH`, `BUILD_JOBS`, `VCVARS64`; validates both; builds only, no
+  verify/package; separate `build-cuda`; git mode 100755). No `.cmd` scripts anywhere (user rule).
+- Verified: 75 pytest tests + 50 subtests, ruff, pyright clean; Chisa review PASS with fixes applied.
+  Linux CUDA branch syntax-checked only (not executed); Linux `package()` copies no shared libs —
+  system libcudart/libcublas/libcublasLt must be on library path.
+
 ## Open follow-ups
 - **`scripts/extract_audio.py` has no argparse — running it re-extracts everything.** A
   documentation pass accidentally invoked it on 2026-11-15; `data/manifest.jsonl`,
@@ -306,6 +342,13 @@ Game at `E:\SteamLibrary\steamapps\common\MiSide`. Voice lines ship as plain ogg
   flag changes.
 - Extraction failure gate is all-or-nothing: a category with 0 manifest rows but present oggs
   passes silently. Duration mapping also lacks a test. Both non-blocking, data verified good.
+- **GitHub repo cleanup (user, 2026-12-18): `build/` removed from git index** (`git rm -r --cached
+  build`, `/build/` added to `.gitignore`; staged deletions, pending commit/push). Local `build/`
+  intact and still uploaded to HF by `publish_hf.sh` (recursive). NOTE: `hf upload` is additive —
+  the old flat `build/windows-x64/*.exe` files will stay on HF next to the new `vulkan/`/`cuda/`
+  dirs unless deleted there with `hf repo-files`/web UI before publishing the new layout.
+  Docs updated for the split (root `README.md`, `build/README.md`, `docs/hf/README.md`).
+- **User preference (2026-12-18): no `.cmd` scripts** — build/operator scripts are bash/Python only.
 
 ## Rename + environment state (2026-11-22)
 - Project root renamed `C:\develop\mita_voice_clone` → `C:\develop\omnivoice-lora`. Every absolute
@@ -316,9 +359,8 @@ Game at `E:\SteamLibrary\steamapps\common\MiSide`. Voice lines ship as plain ogg
   vendor venv is currently **broken** — `_editable_impl_omnivoice.pth` and all 33
   `Scripts\*.exe` uv trampolines still embed the old path, so `import omnivoice` fails and
   `accelerate.exe` dies with "uv trampoline failed to canonicalize script path". Repair:
-  re-run `setup.cmd` / `bash setup.sh` (root), which detects the stale venv, wipes and rebuilds it.
-- `setup.cmd` / `setup.sh` (root) = the same install/repair script for cmd and bash
-  (Git Bash/MSYS2). `.venv`: faster-whisper 1.2.1, num2words 0.5.14, four nvidia cu12 DLLs
+  re-run `bash scripts/setup.sh`, which detects the stale venv, wipes and rebuilds it.
+- `scripts/setup.sh` (bash, Git Bash/MSYS2) = install/repair script. `.venv`: faster-whisper 1.2.1, num2words 0.5.14, four nvidia cu12 DLLs
   pinned (12.9.2.10 / 9.28.1.4 / 12.9.79 / 12.9.86). Vendor: `uv sync --locked --python 3.12
   --extra lora --inexact` + `s3prl==0.4.18 --no-deps`. Staleness is detected *before* `uv venv`
   touches `activate.bat` (project: `sys.prefix` must appear in `activate.bat`; vendor:
@@ -326,7 +368,7 @@ Game at `E:\SteamLibrary\steamapps\common\MiSide`. Voice lines ship as plain ogg
   packages in it are lost. Gates: cu128 + `cuda.is_available()` (hard), torchaudio/accelerate/
   peft/transformers/omnivoice + s3prl WavLM imports, `accelerate.exe --help` and
   `omnivoice-infer.exe --help`, no torch in `.venv`, four CUDA DLL paths. Idempotent.
-  `setup.cmd` CRLF / `setup.sh` LF enforced by `.gitattributes`. README §0 documents both.
+  `setup.sh` LF enforced by `.gitattributes`. README documents it.
 - **Vendor lock was refreshed** (2026-11-22): `uv lock --exclude-newer 2026-11-16` in
   `vendor/OmniVoice` → omnivoice 0.2.1, **peft 0.21.3**, transformers 5.3.0, accelerate 1.13.0,
   torch 2.8.0 (cu128 constraint), numpy 2.4.3 on py3.12. The `exclude-newer` line was then
