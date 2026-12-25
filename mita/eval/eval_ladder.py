@@ -7,6 +7,7 @@ bootstrap CI vs runner-up excludes 0 AND |delta| >= 0.05 (else TIE).
 """
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -19,6 +20,10 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from mita.runtime.model_args import MODEL_NAME, resolve_model_ref  # noqa: E402
+
 RESULTS = ROOT / "eval" / "results"
 TEMPLATE_RESULT = RESULTS / "base_mita_tag.json"
 SELFTEST_DIR = ROOT / "tmp" / "ladder_selftest"
@@ -52,18 +57,130 @@ def discover_checkpoints(run_dir: Path) -> list[Path]:
     return ckpts
 
 
-def run_eval_for(ckpt: Path, variant: str, reuse: bool) -> Path:
+def normalize_base_model(base_model: str | None) -> str:
+    """Normalize a base-model request/record: omitted or None means the default MODEL_NAME;
+    explicit paths resolve like generate.py/run_eval.py (HF ids stay raw)."""
+    if not base_model:
+        return MODEL_NAME
+    return resolve_model_ref(base_model)
+
+
+def _resolve_path_ref(ref: str) -> str:
+    """Absolute path for a local adapter/checkpoint reference (unlike model refs, never an HF id)."""
+    return str(Path(ref).resolve())
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _adapter_weights_file(ckpt: Path) -> Path | None:
+    for name in ("adapter_model.safetensors", "adapter_model.bin"):
+        p = ckpt / name
+        if p.is_file():
+            return p
+    return None
+
+
+def verify_reusable_result(result_path: Path, ckpt: Path, base_model: str | None = None) -> None:
+    """Verify an existing results/<variant>.json was produced by this adapter + base model.
+
+    Variant names are step-only (lora-0100...), so an old default-base result must not be
+    silently reused for a warmstart-base run (or vice versa). Legacy result docs without a
+    top-level base_model field are treated as the default MODEL_NAME. Adapter identity is
+    checked by resolved lora_adapter path and, when recorded in generation, adapter_path_resolved
+    and the adapter weights sha256 against the current checkpoint.
+    """
+    try:
+        doc = json.loads(result_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        die(
+            f"--reuse: cannot read existing result {result_path}: {e} — "
+            "omit --reuse to re-render, or delete the stale result"
+        )
+    if not isinstance(doc, dict):
+        die(f"--reuse: existing result {result_path} is not a JSON object — omit --reuse or delete the stale result")
+
+    want_base = normalize_base_model(base_model)
+    raw_base = doc.get("base_model")
+    if raw_base is not None and not isinstance(raw_base, str):
+        die(
+            f"--reuse: refusing to reuse {result_path}: invalid base_model {raw_base!r} — "
+            "omit --reuse to re-render, or delete the stale result"
+        )
+    have_base = normalize_base_model(raw_base)
+    if have_base != want_base:
+        die(
+            f"--reuse: refusing to reuse {result_path}: result base_model={raw_base!r} "
+            f"(normalized {have_base!r}) != requested base_model {base_model!r} "
+            f"(normalized {want_base!r}) — omit --reuse to re-render, or delete the stale result"
+        )
+
+    want_adapter = _resolve_path_ref(str(ckpt))
+    raw_adapter = doc.get("lora_adapter")
+    if not raw_adapter or not isinstance(raw_adapter, str):
+        die(
+            f"--reuse: refusing to reuse {result_path}: no lora_adapter path recorded, "
+            f"cannot verify it belongs to {ckpt} — omit --reuse or delete the stale result"
+        )
+    have_adapter = _resolve_path_ref(raw_adapter)
+    if have_adapter != want_adapter:
+        die(
+            f"--reuse: refusing to reuse {result_path}: result lora_adapter={raw_adapter!r} "
+            f"(resolved {have_adapter!r}) != current checkpoint {ckpt!r} (resolved {want_adapter!r}) — "
+            "omit --reuse to re-render, or delete the stale result"
+        )
+
+    generation = doc.get("generation") if isinstance(doc.get("generation"), dict) else {}
+    gen_adapter_path = generation.get("adapter_path_resolved")
+    if gen_adapter_path is not None:
+        have_gen_path = _resolve_path_ref(str(gen_adapter_path))
+        if have_gen_path != want_adapter:
+            die(
+                f"--reuse: refusing to reuse {result_path}: generation.adapter_path_resolved="
+                f"{gen_adapter_path!r} (resolved {have_gen_path!r}) != current checkpoint {ckpt!r} — "
+                "omit --reuse to re-render, or delete the stale result"
+            )
+    gen_adapter_sha = generation.get("adapter_sha256")
+    if gen_adapter_sha is not None:
+        weights = _adapter_weights_file(ckpt)
+        if weights is None:
+            die(
+                f"--reuse: result {result_path} records adapter_sha256 but {ckpt} has no "
+                "adapter_model.safetensors/.bin — cannot verify adapter identity; omit --reuse "
+                "or delete the stale result"
+            )
+        cur_sha = _sha256_file(weights)
+        if cur_sha != gen_adapter_sha:
+            die(
+                f"--reuse: refusing to reuse {result_path}: adapter_sha256 mismatch: result "
+                f"{gen_adapter_sha} != disk {cur_sha} ({weights}) — omit --reuse to re-render, "
+                "or delete the stale result"
+            )
+
+
+def run_eval_for(ckpt: Path, variant: str, reuse: bool, base_model: str | None = None) -> Path:
     result_path = RESULTS / f"{variant}.json"
     if reuse and result_path.is_file():
-        print(f"[reuse] {variant}: {result_path} already exists, skipping run_eval")
+        verify_reusable_result(result_path, ckpt, base_model=base_model)
+        print(f"[reuse] {variant}: {result_path} already exists and matches base/adapter, skipping run_eval")
         return result_path
     cmd = [
         sys.executable,
         str(ROOT / "mita" / "eval" / "run_eval.py"),
-        "--variant", variant,
-        "--lora-adapter", str(ckpt),
-        "--instruct", "mita",
+        "--variant",
+        variant,
+        "--lora-adapter",
+        str(ckpt),
+        "--instruct",
+        "mita",
     ]
+    if base_model:
+        cmd += ["--base-model", base_model]
     print(f"[run] {' '.join(cmd)}")
     proc = subprocess.run(cmd, cwd=str(ROOT))
     if proc.returncode != 0:
@@ -102,16 +219,18 @@ def decide(variants: dict[str, dict], n_boot: int = BOOTSTRAP_N, seed: int = BOO
         sim = doc.get("sim") or {}
         wer = doc.get("wer") or {}
         m = re.search(r"lora-(\d+)", name)
-        table.append({
-            "variant": name,
-            "step": int(m.group(1)) if m else None,
-            "wer_pct": wer.get("wer_pct"),
-            "wer_verdict": doc.get("wer_verdict"),
-            "sim_best_mean": sim.get("sim_best_mean"),
-            "sim_best_std": sim.get("sim_best_std"),
-            "sim_centroid_mean": sim.get("sim_centroid_mean"),
-            "flags": doc.get("flags", []),
-        })
+        table.append(
+            {
+                "variant": name,
+                "step": int(m.group(1)) if m else None,
+                "wer_pct": wer.get("wer_pct"),
+                "wer_verdict": doc.get("wer_verdict"),
+                "sim_best_mean": sim.get("sim_best_mean"),
+                "sim_best_std": sim.get("sim_best_std"),
+                "sim_centroid_mean": sim.get("sim_centroid_mean"),
+                "flags": doc.get("flags", []),
+            }
+        )
 
     survivors = [n for n in variants if (variants[n].get("wer_verdict") or "fail") != "fail"]
     if len(survivors) < 2:
@@ -137,17 +256,27 @@ def decide(variants: dict[str, dict], n_boot: int = BOOTSTRAP_N, seed: int = BOO
     delta, lo, hi = _paired_ci(np.array([tp[i] for i in ids]), np.array([rp[i] for i in ids]), n_boot, seed)
     ci_excludes_zero = bool(lo > 0 or hi < 0)
     detail = {
-        "top": top, "runner_up": runner, "n_phrases": len(ids),
-        "delta_vs_runner_up": round(delta, 6), "ci95": [round(lo, 6), round(hi, 6)],
-        "ci_excludes_zero": ci_excludes_zero, "delta_ge_0.05": abs(delta) >= DELTA_MIN,
+        "top": top,
+        "runner_up": runner,
+        "n_phrases": len(ids),
+        "delta_vs_runner_up": round(delta, 6),
+        "ci95": [round(lo, 6), round(hi, 6)],
+        "ci_excludes_zero": ci_excludes_zero,
+        "delta_ge_0.05": abs(delta) >= DELTA_MIN,
     }
     if ci_excludes_zero and abs(delta) >= DELTA_MIN:
         return {
-            "verdict": "winner", "detail": detail, "ranked": ranked, "table": table,
+            "verdict": "winner",
+            "detail": detail,
+            "ranked": ranked,
+            "table": table,
             "message": f"WINNER: {top} (delta {delta:+.4f} vs {runner}, CI95 [{lo:+.4f}, {hi:+.4f}])",
         }
     return {
-        "verdict": "tie", "detail": detail, "ranked": ranked, "table": table,
+        "verdict": "tie",
+        "detail": detail,
+        "ranked": ranked,
+        "table": table,
         "message": f"TIE: listen to {top}, {runner} (delta {delta:+.4f}, CI95 [{lo:+.4f}, {hi:+.4f}])",
     }
 
@@ -162,8 +291,10 @@ def print_table(table: list[dict]) -> None:
         sbs = f" ± {r['sim_best_std']:.4f}" if r["sim_best_std"] is not None else ""
         scm = f"{r['sim_centroid_mean']:.4f}" if r["sim_centroid_mean"] is not None else "n/a"
         wer = f"{r['wer_pct']:.2f}" if r["wer_pct"] is not None else "n/a"
-        print(f"{r['step'] or '?':>6}  {r['variant']:<12} {wer:>7} {str(r['wer_verdict']):<6} "
-              f"{sbm + sbs:<22} {scm:>12}  {','.join(r['flags']) or '-'}")
+        print(
+            f"{r['step'] or '?':>6}  {r['variant']:<12} {wer:>7} {str(r['wer_verdict']):<6} "
+            f"{sbm + sbs:<22} {scm:>12}  {','.join(r['flags']) or '-'}"
+        )
 
 
 def write_ladder(run_dir: Path, decision: dict, commands: list[str]) -> tuple[Path, Path]:
@@ -220,9 +351,14 @@ def write_ladder(run_dir: Path, decision: dict, commands: list[str]) -> tuple[Pa
     return json_path, md_path
 
 
-def _synth_doc(template: dict, name: str, sim_shift: float = 0.0,
-               sim_shifts: list[float] | None = None, wer_fail: bool = False,
-               n_phrases: int | None = None) -> dict:
+def _synth_doc(
+    template: dict,
+    name: str,
+    sim_shift: float = 0.0,
+    sim_shifts: list[float] | None = None,
+    wer_fail: bool = False,
+    n_phrases: int | None = None,
+) -> dict:
     import copy
 
     doc = copy.deepcopy(template)
@@ -260,26 +396,51 @@ def self_test() -> None:
     # zero-mean +/-0.30 noise: delta 0.10 but bootstrap CI includes 0 (must TIE)
     noise = [0.30 if i % 2 == 0 else -0.30 for i in range(FROZEN_N)]
     scenarios = {
-        "veto": {"lora-0100": _synth_doc(template, "lora-0100", wer_fail=True),
-                 "lora-0200": _synth_doc(template, "lora-0200")},
-        "tie": {"lora-0200": _synth_doc(template, "lora-0200"),
-                "lora-0300": _synth_doc(template, "lora-0300", sim_shift=0.01)},
-        "winner": {"lora-0400": _synth_doc(template, "lora-0400"),
-                   "lora-0500": _synth_doc(template, "lora-0500", sim_shift=0.10)},
-        "noisy": {"lora-0800": _synth_doc(template, "lora-0800"),
-                  "lora-0900": _synth_doc(template, "lora-0900", sim_shifts=[0.10 + s for s in noise])},
-        "partial": {"lora-0600": _synth_doc(template, "lora-0600", n_phrases=5),
-                    "lora-0700": _synth_doc(template, "lora-0700")},
+        "veto": {
+            "lora-0100": _synth_doc(template, "lora-0100", wer_fail=True),
+            "lora-0200": _synth_doc(template, "lora-0200"),
+        },
+        "tie": {
+            "lora-0200": _synth_doc(template, "lora-0200"),
+            "lora-0300": _synth_doc(template, "lora-0300", sim_shift=0.01),
+        },
+        "winner": {
+            "lora-0400": _synth_doc(template, "lora-0400"),
+            "lora-0500": _synth_doc(template, "lora-0500", sim_shift=0.10),
+        },
+        "noisy": {
+            "lora-0800": _synth_doc(template, "lora-0800"),
+            "lora-0900": _synth_doc(template, "lora-0900", sim_shifts=[0.10 + s for s in noise]),
+        },
+        "partial": {
+            "lora-0600": _synth_doc(template, "lora-0600", n_phrases=5),
+            "lora-0700": _synth_doc(template, "lora-0700"),
+        },
     }
     expected = {
         "veto": ("verdict", lambda d: d["verdict"] == "insufficient"),
-        "tie": ("verdict", lambda d: d["verdict"] == "tie" and "TIE: listen to" in d["message"]
-                              and d["detail"]["ci_excludes_zero"]
-                              and abs(d["detail"]["delta_vs_runner_up"]) < DELTA_MIN),
-        "winner": ("verdict", lambda d: d["verdict"] == "winner" and d["detail"]["top"] == "lora-0500"
-                               and d["detail"]["ci_excludes_zero"] and d["detail"]["delta_ge_0.05"]),
-        "noisy": ("verdict", lambda d: d["verdict"] == "tie" and not d["detail"]["ci_excludes_zero"]
-                               and d["detail"]["delta_ge_0.05"]),
+        "tie": (
+            "verdict",
+            lambda d: (
+                d["verdict"] == "tie"
+                and "TIE: listen to" in d["message"]
+                and d["detail"]["ci_excludes_zero"]
+                and abs(d["detail"]["delta_vs_runner_up"]) < DELTA_MIN
+            ),
+        ),
+        "winner": (
+            "verdict",
+            lambda d: (
+                d["verdict"] == "winner"
+                and d["detail"]["top"] == "lora-0500"
+                and d["detail"]["ci_excludes_zero"]
+                and d["detail"]["delta_ge_0.05"]
+            ),
+        ),
+        "noisy": (
+            "verdict",
+            lambda d: d["verdict"] == "tie" and not d["detail"]["ci_excludes_zero"] and d["detail"]["delta_ge_0.05"],
+        ),
         "partial": ("exit", None),
     }
 
@@ -302,10 +463,12 @@ def self_test() -> None:
         if d is not None:
             print(f"[self-test] {scen:<8} -> {d['verdict']:<13} {d['message']}")
             if d.get("detail"):
-                print(f"            delta={d['detail']['delta_vs_runner_up']:+.4f} "
-                      f"CI95=[{d['detail']['ci95'][0]:+.4f}, {d['detail']['ci95'][1]:+.4f}] "
-                      f"(ci_excludes_zero={d['detail']['ci_excludes_zero']}, "
-                      f"delta>=0.05={d['detail']['delta_ge_0.05']})")
+                print(
+                    f"            delta={d['detail']['delta_vs_runner_up']:+.4f} "
+                    f"CI95=[{d['detail']['ci95'][0]:+.4f}, {d['detail']['ci95'][1]:+.4f}] "
+                    f"(ci_excludes_zero={d['detail']['ci_excludes_zero']}, "
+                    f"delta>=0.05={d['detail']['delta_ge_0.05']})"
+                )
         else:
             print(f"[self-test] {scen:<8} -> REFUSED (SystemExit) — partial run rejected before ranking")
         print(f"            expected: {'OK' if ok else 'MISMATCH — self-test FAILED'}")
@@ -317,8 +480,14 @@ def self_test() -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run-dir", help="training run dir containing checkpoint-* (e.g. runs\\mita_v1)")
-    ap.add_argument("--reuse", action="store_true",
-                    help="skip variants whose eval/results/<variant>.json already exists")
+    ap.add_argument(
+        "--base-model",
+        default=None,
+        help="base model dir/id passed to run_eval --base-model (adapters trained on a warmstart base)",
+    )
+    ap.add_argument(
+        "--reuse", action="store_true", help="skip variants whose eval/results/<variant>.json already exists"
+    )
     ap.add_argument("--self-test", action="store_true", help="exercise the ranking logic on synthetic results (no GPU)")
     args = ap.parse_args()
 
@@ -328,6 +497,7 @@ def main() -> None:
     if not args.run_dir:
         die("--run-dir is required (or use --self-test)")
     run_dir = Path(args.run_dir).resolve()
+    base_model = resolve_model_ref(args.base_model) if args.base_model else None
     ckpts = discover_checkpoints(run_dir)
     if not ckpts:
         die(f"no checkpoint-* dirs under {run_dir}")
@@ -336,11 +506,11 @@ def main() -> None:
     commands = []
     for ckpt in ckpts:
         variant = variant_of(step_of(ckpt.name))
-        result_path = run_eval_for(ckpt, variant, args.reuse)
-        commands.append(
-            f"{sys.executable} mita\\eval\\run_eval.py --variant {variant} "
-            f"--lora-adapter {ckpt} --instruct mita"
-        )
+        result_path = run_eval_for(ckpt, variant, args.reuse, base_model=base_model)
+        cmd_txt = f"{sys.executable} mita\\eval\\run_eval.py --variant {variant} --lora-adapter {ckpt} --instruct mita"
+        if base_model:
+            cmd_txt += f" --base-model {base_model}"
+        commands.append(cmd_txt)
         variants[variant] = json.loads(result_path.read_text(encoding="utf-8"))
 
     # also covers --reuse: a stale partial result must not be crowned

@@ -1,7 +1,8 @@
 r"""Launch OmniVoice LoRA training detached, after a config/data/GPU preflight.
 
-Usage: vendor\OmniVoice\.venv\Scripts\python.exe mita\train\launch_train.py --smoke --dry-run
-(dry-run is the default; --yes launches detached).
+Usage: vendor\OmniVoice\.venv\Scripts\python.exe mita\train\launch_train.py
+           --smoke|--full|--v3|--clean|--clean-r32 [--dry-run]
+       (dry-run is the default; --yes launches detached; --data-config PATH overrides the mode's data config).
 """
 
 import argparse
@@ -25,12 +26,36 @@ VENDOR = ROOT / "vendor" / "OmniVoice"
 VENV_PY = VENDOR / ".venv" / "Scripts" / "python.exe"
 ACCELERATE = VENDOR / ".venv" / "Scripts" / "accelerate.exe"
 DATA_CONFIG = ROOT / "configs" / "data_config.json"
+DATA_CONFIG_V3 = ROOT / "configs" / "data_config_v3.json"
 LOGS = ROOT / "logs"
 TMP = ROOT / "tmp"
 
 MODES = {
-    "smoke": {"config": ROOT / "configs" / "train_config_smoke.json", "out": ROOT / "runs" / "mita_smoke"},
-    "full": {"config": ROOT / "configs" / "train_config_mita.json", "out": ROOT / "runs" / "mita_v1"},
+    "smoke": {
+        "config": ROOT / "configs" / "train_config_smoke.json",
+        "data_config": DATA_CONFIG,
+        "out": ROOT / "runs" / "mita_smoke",
+    },
+    "full": {
+        "config": ROOT / "configs" / "train_config_mita.json",
+        "data_config": DATA_CONFIG,
+        "out": ROOT / "runs" / "mita_v1",
+    },
+    "v3": {
+        "config": ROOT / "configs" / "train_config_mita_v3.json",
+        "data_config": DATA_CONFIG_V3,
+        "out": ROOT / "runs" / "mita_v3",
+    },
+    "clean": {
+        "config": ROOT / "configs" / "train_config_mita_clean.json",
+        "data_config": DATA_CONFIG_V3,
+        "out": ROOT / "runs" / "mita_clean",
+    },
+    "clean-r32": {
+        "config": ROOT / "configs" / "train_config_mita_clean_r32.json",
+        "data_config": DATA_CONFIG_V3,
+        "out": ROOT / "runs" / "mita_clean_r32",
+    },
 }
 MIN_FREE_GB = 40.0
 MIN_VRAM_GB = 6.0
@@ -53,6 +78,30 @@ def print_table(rows: list[tuple[str, bool, str]]) -> bool:
 EXPECTED = {
     "smoke": {"steps": 60, "eval_steps": 30, "save_steps": 30},
     "full": {"steps": 1200, "eval_steps": 100, "save_steps": 100},
+    "v3": {
+        "steps": 1200,
+        "eval_steps": 100,
+        "save_steps": 100,
+        "init_from_checkpoint": "C:/develop/omnivoice-lora/models_warmstart",
+    },
+    "clean": {
+        "steps": 4800,
+        "eval_steps": 100,
+        "save_steps": 400,
+        "init_from_checkpoint": "k2-fsa/OmniVoice",
+        "lora_r": 16,
+        "lora_alpha": 32,
+        "lora_modules_to_save": ["audio_embeddings", "audio_heads"],
+    },
+    "clean-r32": {
+        "steps": 2400,
+        "eval_steps": 100,
+        "save_steps": 400,
+        "init_from_checkpoint": "k2-fsa/OmniVoice",
+        "lora_r": 32,
+        "lora_alpha": 64,
+        "lora_modules_to_save": ["audio_embeddings", "audio_heads"],
+    },
 }
 
 
@@ -66,10 +115,20 @@ def check_config(cfg_path: Path, mode: str) -> list[tuple[str, bool, str]]:
     fields = set(TrainingConfig.__annotations__)
     dropped = sorted(set(raw.keys()) - fields)
     missing = sorted(fields - set(raw.keys()) - {"data_config", "output_dir", "deepspeed_config"})
-    rows.append(("config: no unknown key dropped by TrainingConfig", not dropped,
-                 f"{len(raw)} keys" + (f"; DROPPED: {dropped}" if dropped else "")))
-    rows.append(("config: no dataclass key missing (no silent default)", not missing,
-                 "all keys present" if not missing else f"MISSING: {missing}"))
+    rows.append(
+        (
+            "config: no unknown key dropped by TrainingConfig",
+            not dropped,
+            f"{len(raw)} keys" + (f"; DROPPED: {dropped}" if dropped else ""),
+        )
+    )
+    rows.append(
+        (
+            "config: no dataclass key missing (no silent default)",
+            not missing,
+            "all keys present" if not missing else f"MISSING: {missing}",
+        )
+    )
     if dropped or missing:
         return rows
     cfg = TrainingConfig.from_json(str(cfg_path))
@@ -84,47 +143,60 @@ def check_config(cfg_path: Path, mode: str) -> list[tuple[str, bool, str]]:
         ("instruct_ratio == 1.0", cfg.instruct_ratio == 1.0, str(cfg.instruct_ratio)),
         ("keep_last_n_checkpoints == -1", cfg.keep_last_n_checkpoints == -1, str(cfg.keep_last_n_checkpoints)),
         ("attn_implementation == 'sdpa'", cfg.attn_implementation == "sdpa", str(cfg.attn_implementation)),
-        ("prompt_ratio_range == [0.0, 0.0]", list(cfg.prompt_ratio_range) == [0.0, 0.0],
-         str(cfg.prompt_ratio_range)),
+        ("prompt_ratio_range == [0.0, 0.0]", list(cfg.prompt_ratio_range) == [0.0, 0.0], str(cfg.prompt_ratio_range)),
     ]
     return rows
 
 
-def check_shard_readable() -> list[tuple[str, bool, str]]:
-    """Read one real sample through the trainer's exact reader path."""
-    data_lst = ROOT / "data" / "finetune" / "shards" / "train" / "data.lst"
-    if not data_lst.is_file():
-        return [("shards/train: 1 sample reads via WebDatasetReader", False, f"missing {data_lst}")]
+def check_shard_readable(data_config: Path) -> list[tuple[str, bool, str]]:
+    """Read one real sample through the trainer's exact reader path for the selected data config."""
+    name = "selected train: 1 sample reads via WebDatasetReader"
+    if not data_config.is_file():
+        return [(name, False, f"missing data config {data_config}")]
     try:
         os.environ["GOPEN_REWRITE"] = GOPEN_REWRITE
         from omnivoice.data.dataset import WebDatasetReader, prepare_data_manifests_from_json
 
-        train_manifests, _ = prepare_data_manifests_from_json(str(DATA_CONFIG))
+        train_manifests, _ = prepare_data_manifests_from_json(str(data_config))
+        if not train_manifests:
+            return [(name, False, f"no train manifests in {data_config}")]
         reader = WebDatasetReader(manifests=train_manifests, evaluation=True)
         sample = next(iter(reader))
         toks = sample["audio_tokens"]
         label = sample["label"]
-        ok = (toks.ndim == 2 and toks.shape[0] == 8
-              and label.get("instruct") == "mita"
-              and label.get("language_id") == "ru")
-        return [("shards/train: 1 sample reads via WebDatasetReader", ok,
-                 f"id={label.get('id')} tokens={tuple(toks.shape)} "
-                 f"instruct={label.get('instruct')!r} language_id={label.get('language_id')!r}")]
+        ok = (
+            toks.ndim == 2
+            and toks.shape[0] == 8
+            and label.get("instruct") == "mita"
+            and label.get("language_id") == "ru"
+        )
+        return [
+            (
+                name,
+                ok,
+                f"config={data_config.name} id={label.get('id')} tokens={tuple(toks.shape)} "
+                f"instruct={label.get('instruct')!r} language_id={label.get('language_id')!r}",
+            )
+        ]
     except Exception as e:
-        return [("shards/train: 1 sample reads via WebDatasetReader", False,
-                 f"{type(e).__name__}: {str(e)[:160]}")]
+        return [(name, False, f"config={data_config.name} {type(e).__name__}: {str(e)[:160]}")]
 
 
-def check_data() -> list[tuple[str, bool, str]]:
+def check_data(data_config: Path) -> list[tuple[str, bool, str]]:
     rows = []
-    if not DATA_CONFIG.is_file():
-        return [("data_config.json exists", False, str(DATA_CONFIG))]
-    data = json.loads(DATA_CONFIG.read_text(encoding="utf-8"))
+    if not data_config.is_file():
+        return [(f"data config exists ({data_config.name})", False, str(data_config))]
+    try:
+        data = json.loads(data_config.read_text(encoding="utf-8"))
+    except Exception as e:
+        return [(f"data config parses ({data_config.name})", False, f"{type(e).__name__}: {e}")]
     lsts = []
     for split in ("train", "dev"):
         for item in data.get(split, []):
-            for mp in item["manifest_path"]:
+            for mp in item.get("manifest_path") or []:
                 lsts.append((split, mp))
+    if not any(split == "train" for split, _ in lsts):
+        return [(f"data config has train manifests ({data_config.name})", False, "no train manifest_path")]
     ok = True
     detail = []
     for split, mp in lsts:
@@ -137,16 +209,17 @@ def check_data() -> list[tuple[str, bool, str]]:
         for ln, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
             if not line.strip():
                 continue
-            if len(line.split()) != 4:
+            parts = line.split()
+            if len(parts) != 4:
                 ok = False
-                detail.append(f"{split}: {mp}:{ln} has {len(line.split())} fields")
+                detail.append(f"{split}: {mp}:{ln} has {len(parts)} fields")
             else:
                 n += 1
+                if not Path(parts[0]).is_file() or not Path(parts[1]).is_file():
+                    ok = False
+                    detail.append(f"{split}: {mp}:{ln} missing tar/jsonl")
         detail.append(f"{split}: {p.name} {n} lines x 4 fields")
-    rows.append(("data_config.json paths exist, data.lst 4 fields/line", ok, "; ".join(detail)))
-    for split in ("train", "dev"):
-        p = ROOT / "data" / "finetune" / "shards" / split / "data.lst"
-        rows.append((f"shards/{split}/data.lst exists", p.is_file(), str(p)))
+    rows.append((f"data config paths exist, data.lst 4 fields/line ({data_config.name})", ok, "; ".join(detail)))
     return rows
 
 
@@ -168,11 +241,17 @@ def check_system() -> list[tuple[str, bool, str]]:
     rows.append((f"free disk >= {MIN_FREE_GB:.0f} GB", free_gb >= MIN_FREE_GB, f"{free_gb:.1f} GB free"))
     try:
         import torch
+
         if torch.cuda.is_available():
             free_vram, total_vram = torch.cuda.mem_get_info()
             rows.append(("torch.cuda.is_available()", True, torch.cuda.get_device_name(0)))
-            rows.append((f"free VRAM >= {MIN_VRAM_GB:.0f} GB", free_vram / 1e9 >= MIN_VRAM_GB,
-                         f"{free_vram / 1e9:.2f} / {total_vram / 1e9:.2f} GB"))
+            rows.append(
+                (
+                    f"free VRAM >= {MIN_VRAM_GB:.0f} GB",
+                    free_vram / 1e9 >= MIN_VRAM_GB,
+                    f"{free_vram / 1e9:.2f} / {total_vram / 1e9:.2f} GB",
+                )
+            )
         else:
             rows.append(("torch.cuda.is_available()", False, "CUDA not available"))
     except Exception as e:  # torch import failure
@@ -187,7 +266,7 @@ def make_resume_config(cfg_path: Path, ckpt: Path) -> Path:
     m = re.search(r'"resume_from_checkpoint":\s*[^\n,]+', text)
     if not m:
         die(f"resume_from_checkpoint line not found in {cfg_path}")
-    new_text = text[: m.start()] + f'"resume_from_checkpoint": {json.dumps(str(ckpt))}' + text[m.end():]
+    new_text = text[: m.start()] + f'"resume_from_checkpoint": {json.dumps(str(ckpt))}' + text[m.end() :]
     diffs = [i for i, (a, b) in enumerate(zip(text.splitlines(), new_text.splitlines(), strict=False)) if a != b]
     if len(diffs) != 1:
         die(f"resume-config rewrite changed {len(diffs)} lines, expected exactly 1")
@@ -200,7 +279,7 @@ def make_resume_config(cfg_path: Path, ckpt: Path) -> Path:
     return out
 
 
-def build_cmd(mode: str, train_cfg: Path, out: Path) -> tuple[Path, Path]:
+def build_cmd(mode: str, train_cfg: Path, data_config: Path, out: Path) -> tuple[Path, Path]:
     log_path = LOGS / f"train_{mode}.log"
     lines = [
         "@echo off",
@@ -213,41 +292,79 @@ def build_cmd(mode: str, train_cfg: Path, out: Path) -> tuple[Path, Path]:
         r"set GOPEN_REWRITE=([A-Za-z]):\\=file:///\1:/",
         # pin gopen behaviour: with WDS_SECURE=1, rewrite_url raises instead of rewriting
         "set WDS_SECURE=0",
-        (f"{ACCELERATE} launch --num_processes 1 -m mita.train.train_entry "
-         f"--train_config {train_cfg} --data_config {DATA_CONFIG} --output_dir {out} "
-         f">> {log_path} 2>&1"),
+        (
+            f"{ACCELERATE} launch --num_processes 1 -m mita.train.train_entry "
+            f"--train_config {train_cfg} --data_config {data_config} --output_dir {out} "
+            f">> {log_path} 2>&1"
+        ),
         f"echo EXIT=%ERRORLEVEL% >> {log_path}",
     ]
+    TMP.mkdir(parents=True, exist_ok=True)
     cmd_path = TMP / f"train_{mode}.cmd"
     # "\n" + newline="\r\n" -> CRLF (writing "\r\n".join with newline="\r\n" would double the CR)
     cmd_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\r\n")
     return cmd_path, log_path
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--smoke", action="store_true", help="runs/mita_smoke + train_config_smoke.json (60 steps)")
     mode.add_argument("--full", action="store_true", help="runs/mita_v1 + train_config_mita.json (1200 steps)")
+    mode.add_argument(
+        "--v3", action="store_true", help="runs/mita_v3 + train_config_mita_v3.json + data_config_v3.json"
+    )
+    mode.add_argument(
+        "--clean",
+        action="store_true",
+        help="runs/mita_clean + train_config_mita_clean.json + data_config_v3.json (fresh base, 4800 steps)",
+    )
+    mode.add_argument(
+        "--clean-r32",
+        action="store_true",
+        help=(
+            "runs/mita_clean_r32 + train_config_mita_clean_r32.json + data_config_v3.json "
+            "(fresh base, r32/alpha64, 2400 steps)"
+        ),
+    )
     ap.add_argument("--resume", metavar="CKPT", help="resume from this checkpoint dir")
     ap.add_argument("--force", action="store_true", help="allow a non-empty output dir")
-    ap.add_argument("--config", metavar="PATH",
-                    help="override the mode's train config (for testing mutated configs)")
+    ap.add_argument("--config", metavar="PATH", help="override the mode's train config (for testing mutated configs)")
+    ap.add_argument("--data-config", metavar="PATH", help="override the mode's data config (train/dev manifest paths)")
     ap.add_argument("--dry-run", action="store_true", help="preflight + print the exact command (default)")
     ap.add_argument("--yes", action="store_true", help="actually launch (detached)")
-    args = ap.parse_args()
+    return ap
+
+
+def selected_mode(args: argparse.Namespace) -> str:
+    if args.smoke:
+        return "smoke"
+    if args.full:
+        return "full"
+    if getattr(args, "clean", False):
+        return "clean"
+    if getattr(args, "clean_r32", False):
+        return "clean-r32"
+    return "v3"
+
+
+def main() -> None:
+    args = build_parser().parse_args()
     if args.dry_run and args.yes:
         die("--dry-run and --yes are mutually exclusive")
     launch = args.yes
-    mode_name = "smoke" if args.smoke else "full"
+    mode_name = selected_mode(args)
     spec = MODES[mode_name]
     cfg_path = Path(args.config).resolve() if args.config else spec["config"]
+    data_config = Path(args.data_config).resolve() if args.data_config else spec["data_config"]
 
     print(f"=== launch_train {mode_name} ({'LAUNCH' if launch else 'DRY-RUN'}) ===")
+    print(f"  train config: {cfg_path}")
+    print(f"  data config:  {data_config}")
     rows = []
     rows += check_config(cfg_path, mode_name)
-    rows += check_data()
-    rows += check_shard_readable()
+    rows += check_data(data_config)
+    rows += check_shard_readable(data_config)
     out_ok, out_detail = check_output_dir(spec["out"], args.resume is not None, args.force)
     rows.append((f"output dir {spec['out'].relative_to(ROOT)}", out_ok, out_detail))
     rows += check_system()
@@ -264,7 +381,7 @@ def main() -> None:
         train_cfg = make_resume_config(cfg_path, ckpt)
         print(f"  resume config: {train_cfg} (only resume_from_checkpoint changed)")
 
-    cmd_path, log_path = build_cmd(mode_name, train_cfg, spec["out"])
+    cmd_path, log_path = build_cmd(mode_name, train_cfg, data_config, spec["out"])
     print(f"\n--- {cmd_path} ---")
     print(cmd_path.read_text(encoding="utf-8").rstrip())
     print("-----------------------")
@@ -277,10 +394,11 @@ def main() -> None:
     spec["out"].mkdir(parents=True, exist_ok=True)
     # No redirection: it forces a shared console that dies with a CLOSE event when
     # powershell exits; the .cmd self-redirects everything to the log file.
-    ps = (f"Start-Process cmd.exe -ArgumentList '/c','{cmd_path}' "
-          f"-WindowStyle Hidden -PassThru | Select-Object -ExpandProperty Id")
-    proc = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
-                          capture_output=True, text=True, cwd=str(ROOT))
+    ps = (
+        f"Start-Process cmd.exe -ArgumentList '/c','{cmd_path}' "
+        f"-WindowStyle Hidden -PassThru | Select-Object -ExpandProperty Id"
+    )
+    proc = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, cwd=str(ROOT))
     pid = proc.stdout.strip()
     if not pid.isdigit():
         die(f"Start-Process failed: {proc.stderr.strip() or proc.stdout.strip()}")

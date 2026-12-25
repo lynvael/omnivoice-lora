@@ -1,8 +1,10 @@
 /.venv/
 /data/
-/models_compact/
+/models/
 /models_compact_pruned/
 /models_gguf/
+/.rebuild_backup_*/
+/models_warmstart/
 /runs/
 /scripts/logs/
 /tmp/

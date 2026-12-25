@@ -1,6 +1,6 @@
 r"""Render frozen phrases with OmniVoice (base or LoRA) — deterministic per-phrase seeds.
 
-    python -m mita.runtime.generate --phrases eval\phrases.jsonl --out-dir eval\audio\base_native --instruct mita
+python -m mita.runtime.generate --phrases eval\phrases.jsonl --out-dir eval\audio\base_native --instruct mita
 """
 
 import argparse
@@ -17,8 +17,13 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from mita.runtime.runtime import (  # noqa: E402
+from mita.runtime.model_args import (  # noqa: E402
     MODEL_NAME,
+    ModelSelectionParser,
+    resolve_model_ref,
+    validate_model_selection,
+)
+from mita.runtime.runtime import (  # noqa: E402
     free_model,
     load_model,
     patch_instruct,
@@ -52,7 +57,7 @@ WPS_MAX = 5.0
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = ModelSelectionParser(description=__doc__)
     ap.add_argument("--phrases", required=True, help="phrases JSONL file")
     ap.add_argument(
         "--out-dir",
@@ -76,6 +81,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="merged model dir from mita/train/merge_lora.py (model.safetensors + tokenizer + audio_tokenizer); "
         "mutually exclusive with --lora-adapter",
     )
+    ap.add_argument(
+        "--base-model",
+        default=None,
+        help="base model dir/id loaded before applying --lora-adapter "
+        f"(default: {MODEL_NAME}); requires --lora-adapter and is mutually exclusive with --model",
+    )
     ap.add_argument("--num-step", type=int, default=DEFAULTS["num_step"])
     ap.add_argument("--guidance-scale", type=float, default=DEFAULTS["guidance_scale"])
     ap.add_argument("--t-shift", type=float, default=DEFAULTS["t_shift"])
@@ -87,9 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="render only the first N phrases",
     )
     ap.add_argument("--device", default=DEFAULTS["device"])
-    ap.add_argument(
-        "--force", action="store_true", help="overwrite a non-empty out-dir"
-    )
+    ap.add_argument("--force", action="store_true", help="overwrite a non-empty out-dir")
     return ap
 
 
@@ -99,9 +108,7 @@ def read_phrases(path: Path):
         for line in f:
             if line.strip():
                 row = json.loads(line)
-                assert "id" in row and "text" in row, (
-                    f"phrase row missing id/text: {row}"
-                )
+                assert "id" in row and "text" in row, f"phrase row missing id/text: {row}"
                 rows.append(row)
     return rows
 
@@ -161,9 +168,7 @@ def adapter_weights_path(adapter_dir: str | Path) -> Path:
         p = d / name
         if p.is_file():
             return p
-    sys.exit(
-        f"lora adapter weights not found in {d}: expected adapter_model.safetensors or adapter_model.bin"
-    )
+    sys.exit(f"lora adapter weights not found in {d}: expected adapter_model.safetensors or adapter_model.bin")
 
 
 def adapter_identity(adapter_dir: str | Path) -> dict:
@@ -197,12 +202,32 @@ def model_identity(model_dir: str | Path) -> dict:
     return {"model_sha256": sha, "model_bytes": size}
 
 
+def base_model_identity(base_model: str | Path) -> dict:
+    """Content identity of an explicit base model dir.
+
+    Hashes model.safetensors for a full (non-compact) local dir; returns {} for HF repo ids,
+    compact dirs (decode_only marker — inference-only, never a training/adapter base) and
+    dirs without model.safetensors.
+    """
+    d = Path(base_model)
+    if not d.is_dir():
+        return {}
+    if (d / "audio_tokenizer" / "decode_only.json").is_file():
+        return {}
+    weights = d / "model.safetensors"
+    if not weights.is_file():
+        return {}
+    sha, size = _sha256_file(weights)
+    return {"base_model_sha256": sha, "base_model_bytes": size}
+
+
 def run(
     phrases: str,
     out_dir: str,
     instruct: str,
     lora_adapter: str | None = None,
     model: str | None = None,
+    base_model: str | None = None,
     num_step: int = DEFAULTS["num_step"],
     guidance_scale: float = DEFAULTS["guidance_scale"],
     t_shift: float = DEFAULTS["t_shift"],
@@ -212,22 +237,22 @@ def run(
     force: bool = False,
 ) -> dict:
     """Render all phrases; write wavs + generation_meta.json; return the meta dict."""
+    # argparse's parser validates this for CLI callers; programmatic callers are not protected
+    validate_model_selection(lora_adapter=lora_adapter, model=model, base_model=base_model)
     import numpy as np
     import peft
     import soundfile as sf
     import torch
     import transformers
 
-    # argparse's mutually exclusive group does not protect programmatic callers
-    if lora_adapter and model:
-        raise ValueError("lora_adapter and model are mutually exclusive")
     # a merge marker means a half-written model (see merge_lora.py)
-    if model and (Path(model) / MARKER).is_file():
-        sys.exit(
-            f"refusing to render from {model}: {MARKER} marker present — a merge is in "
-            "progress or was interrupted. Rerun mita/train/merge_lora.py (it verifies the "
-            f"artifact and removes the marker) or delete {Path(model) / MARKER} if the dir is known-good."
-        )
+    for label, ref in (("model", model), ("base-model", base_model)):
+        if ref and (Path(ref) / MARKER).is_file():
+            sys.exit(
+                f"refusing to render from {label} {ref}: {MARKER} marker present — a merge is in "
+                "progress or was interrupted. Rerun mita/train/merge_lora.py (it verifies the "
+                f"artifact and removes the marker) or delete {Path(ref) / MARKER} if the dir is known-good."
+            )
 
     phrases_path = Path(phrases)
     out = Path(out_dir)
@@ -241,15 +266,24 @@ def run(
 
     phrases_sha = hashlib.sha256(phrases_path.read_bytes()).hexdigest()
     patch_instruct(instruct)  # before any generation
-    adapter_meta = (
-        adapter_identity(lora_adapter) if lora_adapter else {}
-    )  # fail fast if weights missing
+    adapter_meta = adapter_identity(lora_adapter) if lora_adapter else {}  # fail fast if weights missing
     model_meta = (
         model_identity(model) if model else {}
     )  # model_sha256 / model_bytes (only when --model dir has weights)
+    base_meta = {}
+    if base_model:
+        base_meta = {
+            "base_model": resolve_model_ref(base_model),
+            **base_model_identity(base_model),
+        }
 
     t_load = time.time()
-    loaded = load_model(device=device, lora_adapter=lora_adapter, model=model)
+    loaded = load_model(
+        device=device,
+        lora_adapter=lora_adapter,
+        model=model,
+        base_model=base_model,
+    )
     load_s = time.time() - t_load
     sr = int(cast(Any, loaded.sampling_rate))
     print(f"model loaded in {load_s:.1f}s, sampling_rate={sr}, device={device}")
@@ -269,9 +303,7 @@ def run(
     for row in rows:
         audio, wall_s, per_seed = render_one(loaded, row, instruct, gen_params)
         wav_path = out / f"{row['id']}.wav"
-        sf.write(
-            str(wav_path), audio.astype("float32"), sr
-        )  # WAV default subtype: PCM_16
+        sf.write(str(wav_path), audio.astype("float32"), sr)  # WAV default subtype: PCM_16
         wav_bytes = wav_path.read_bytes()  # hash the file actually written
         rms = float(np.sqrt(np.mean(np.square(audio)))) if audio.size else 0.0
         peak = float(np.max(np.abs(audio))) if audio.size else 0.0
@@ -291,9 +323,7 @@ def run(
             )
         )
         flag_txt = f"  FLAG[{','.join(flags)}]" if flags else ""
-        print(
-            f"{row['id']}  {dur:.2f}s  rms {rms:.3f}  peak {peak:.2f}  {wall_s:.1f}s wall{flag_txt}"
-        )
+        print(f"{row['id']}  {dur:.2f}s  rms {rms:.3f}  peak {peak:.2f}  {wall_s:.1f}s wall{flag_txt}")
 
     free_model(loaded)
 
@@ -313,8 +343,9 @@ def run(
             "batch": 1,
             "dtype": "float16",
         },
-        "model": str(Path(model).resolve()) if model else MODEL_NAME,
+        "model": str(Path(model).resolve()) if model else (base_meta["base_model"] if base_model else MODEL_NAME),
         **model_meta,  # model_sha256 / model_bytes (only when --model points at a dir with model.safetensors)
+        **base_meta,  # base_model + base_model_sha256/base_model_bytes (only when --base-model explicit)
         "sampling_rate": sr,
         "n_phrases": len(rows),
         "load_s": round(load_s, 2),
@@ -345,6 +376,7 @@ def main(argv=None) -> dict:
         instruct=args.instruct,
         lora_adapter=args.lora_adapter,
         model=args.model,
+        base_model=args.base_model,
         num_step=args.num_step,
         guidance_scale=args.guidance_scale,
         t_shift=args.t_shift,

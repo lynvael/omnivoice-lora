@@ -327,6 +327,14 @@ def test_normalize_for_match_nfc_case_punct_whitespace() -> None:
     assert gp.normalize_for_match("  Кто-то   здесь  ") == "кто то здесь"
 
 
+def test_themes_are_unique_and_broad() -> None:
+    assert len(gp.THEMES) >= 60
+    assert len(set(gp.THEMES)) == len(gp.THEMES)
+    normalized = [gp.normalize_for_match(theme) for theme in gp.THEMES]
+    assert all(normalized)
+    assert len(set(normalized)) == len(normalized)
+
+
 def test_compute_targets_distribution() -> None:
     accepted, raw, raw_total = gp.compute_targets(500)
     assert accepted == {"main": 350, "short": 75, "long": 75}

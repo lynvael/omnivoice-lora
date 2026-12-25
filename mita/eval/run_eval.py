@@ -22,6 +22,12 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from mita.runtime.model_args import (  # noqa: E402
+    MODEL_NAME,
+    ModelSelectionParser,
+    resolve_model_ref,
+)
+
 PROJECT_PYTHON = ROOT / ".venv" / "Scripts" / "python.exe"
 BASELINE_VARIANTS = ("base_native", "base_mita_tag")
 BOOTSTRAP_N = 2000
@@ -29,7 +35,7 @@ BOOTSTRAP_SEED = 20261115
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = ModelSelectionParser(description=__doc__)
     ap.add_argument("--variant", required=True, help="variant name, e.g. base_native, lora-600")
     ap.add_argument("--instruct", required=True, help='voice-design instruct, e.g. "female, young adult" or "mita"')
     ap.add_argument("--phrases", default=str(ROOT / "eval" / "phrases.jsonl"))
@@ -38,19 +44,34 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--seed", type=int, default=1234)
     m = ap.add_mutually_exclusive_group()
     m.add_argument("--lora-adapter", default=None, help="LoRA adapter checkpoint dir")
-    m.add_argument("--model", default=None,
-                   help="merged model dir (from mita/train/merge_lora.py); mutually exclusive with --lora-adapter")
-    ap.add_argument("--limit", type=int, default=0,
-                    help="render/score only the first N phrases "
-                         "(propagated to wer.py and speaker_sim.py)")
+    m.add_argument(
+        "--model",
+        default=None,
+        help="merged model dir (from mita/train/merge_lora.py); mutually exclusive with --lora-adapter",
+    )
+    ap.add_argument(
+        "--base-model",
+        default=None,
+        help="base model dir/id loaded before --lora-adapter "
+        f"(default: {MODEL_NAME}); requires --lora-adapter and is mutually exclusive with --model",
+    )
+    ap.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="render/score only the first N phrases (propagated to wer.py and speaker_sim.py)",
+    )
     ap.add_argument("--num-step", type=int, default=32)
     ap.add_argument("--guidance-scale", type=float, default=2.0)
     ap.add_argument("--t-shift", type=float, default=0.1)
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--force", action="store_true", help="overwrite a non-empty audio dir")
-    ap.add_argument("--reuse-audio", action="store_true",
-                    help="skip rendering; verify <audio-root>/<variant>/ holds exactly the expected wavs "
-                         "(sha256, phrase sha, seeds, instruct, adapter, gen params) and reuse it")
+    ap.add_argument(
+        "--reuse-audio",
+        action="store_true",
+        help="skip rendering; verify <audio-root>/<variant>/ holds exactly the expected wavs "
+        "(sha256, phrase sha, seeds, instruct, adapter, gen params) and reuse it",
+    )
     ap.add_argument("--skip-wer", action="store_true")
     ap.add_argument("--skip-sim", action="store_true")
     return ap
@@ -66,6 +87,7 @@ def stage_render(args, audio_dir: Path):
         instruct=args.instruct,
         lora_adapter=args.lora_adapter,
         model=args.model,
+        base_model=getattr(args, "base_model", None),
         num_step=args.num_step,
         guidance_scale=args.guidance_scale,
         t_shift=args.t_shift,
@@ -83,10 +105,27 @@ def stage_render(args, audio_dir: Path):
     return meta, time.time() - t0
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def stage_reuse(args, audio_dir: Path, results_dir: Path) -> dict:
-    """--reuse-audio: verify existing audio matches this variant config."""
+    """--reuse-audio: verify existing audio matches this variant config.
+
+    Base-model identity rules (for adapter variants):
+    - New meta records base_model (resolved path) and base_model_sha256/base_model_bytes for a
+      full local dir. CLI --base-model must match the path and, when recorded, the sha256.
+    - Legacy meta without base_model was rendered on the implicit default base only
+      (model == MODEL_NAME or absent). It still reuses under no --base-model, but is refused
+      for any non-default explicit --base-model instead of silently trusting the wrong base.
+    - Meta with an explicit non-default base_model cannot be reused without --base-model.
+    """
     from mita.eval.speaker_sim import REFS_PATH, refs_sha256
-    from mita.runtime.generate import MODEL_NAME, adapter_weights_path
+    from mita.runtime.generate import adapter_weights_path
     from mita.train.merge_lora import MARKER
 
     meta_path = audio_dir / "generation_meta.json"
@@ -108,8 +147,7 @@ def stage_reuse(args, audio_dir: Path, results_dir: Path) -> dict:
     sha = hashlib.sha256(phrases_path.read_bytes()).hexdigest()
     if meta.get("phrases_sha256") != sha:
         sys.exit(
-            f"--reuse-audio: phrases_sha256 mismatch: meta {meta.get('phrases_sha256')!r} "
-            f"!= current phrases {sha!r}"
+            f"--reuse-audio: phrases_sha256 mismatch: meta {meta.get('phrases_sha256')!r} != current phrases {sha!r}"
         )
 
     seeds = {p["id"]: p["seed"] for p in meta.get("per_phrase", [])}
@@ -120,7 +158,10 @@ def stage_reuse(args, audio_dir: Path, results_dir: Path) -> dict:
 
     if meta.get("instruct") != args.instruct:
         sys.exit(f"--reuse-audio: instruct mismatch: meta {meta.get('instruct')!r} != CLI {args.instruct!r}")
+    base_model = getattr(args, "base_model", None)
     if args.model:
+        if base_model:
+            sys.exit("--reuse-audio: --model and --base-model are mutually exclusive")
         # marker = half-written merge dir (mirrors generate.py)
         if (Path(args.model) / MARKER).is_file():
             sys.exit(
@@ -152,12 +193,69 @@ def stage_reuse(args, audio_dir: Path, results_dir: Path) -> dict:
                 "the same directory is indistinguishable. Re-render with the current generate.py to record "
                 "model_sha256."
             )
-    elif meta.get("model") not in (None, MODEL_NAME):
-        # merged-model render must not be reused as a base/adapter variant
-        sys.exit(
-            f"--reuse-audio: meta says model={meta.get('model')!r} but CLI has no --model "
-            "(this audio was rendered with a merged model; pass --model <that dir>)"
-        )
+    elif base_model:
+        # --base-model is the model loaded before --lora-adapter, so reused audio must be an
+        # adapter render (a plain base or merged render has lora_adapter=None and is not reusable).
+        if meta.get("lora_adapter") is None:
+            sys.exit(
+                f"--reuse-audio: --base-model given but meta has lora_adapter={meta.get('lora_adapter')!r} "
+                "(--base-model only applies to adapter variants rendered with --lora-adapter)"
+            )
+        want_base = resolve_model_ref(base_model)
+        if meta.get("base_model") is not None:
+            meta_base = resolve_model_ref(str(meta["base_model"]))
+            if meta_base != want_base:
+                sys.exit(
+                    f"--reuse-audio: base_model mismatch: meta {meta_base!r} != CLI {base_model!r} "
+                    f"(resolved {want_base!r})"
+                )
+            meta_base_sha = meta.get("base_model_sha256")
+            if meta_base_sha is not None:
+                weights = Path(base_model) / "model.safetensors"
+                if not weights.is_file():
+                    sys.exit(f"--reuse-audio: meta has base_model_sha256 but {weights} is missing")
+                cur_sha = _sha256_file(weights)
+                if cur_sha != meta_base_sha:
+                    sys.exit(
+                        f"--reuse-audio: base_model_sha256 mismatch: meta {meta_base_sha} != disk {cur_sha} ({weights})"
+                    )
+            else:
+                print(
+                    f"[warn] WEAK BASE MODEL CHECK: {meta_path} has no base_model_sha256 "
+                    "(compact dir, HF id or pre-hash meta); base identity verified by PATH ONLY "
+                    f"({meta_base!r}) — a different model at the same path is indistinguishable."
+                )
+        else:
+            # Legacy meta (predates base_model/base_model_sha256): its implicit base was the
+            # default MODEL_NAME only (model == MODEL_NAME or absent). Refuse any non-default
+            # explicit base instead of silently reusing audio rendered on a different base.
+            meta_model = meta.get("model")
+            meta_base = resolve_model_ref(str(meta_model)) if meta_model else MODEL_NAME
+            if meta_model not in (None, MODEL_NAME) or meta_base != want_base:
+                sys.exit(
+                    f"--reuse-audio: {meta_path} predates the base_model field and records "
+                    f"model={meta_model!r}; cannot verify it was rendered on --base-model "
+                    f"{base_model!r} — re-render with the current generate.py"
+                )
+            print(
+                f"[warn] WEAK BASE MODEL CHECK: {meta_path} predates base_model/base_model_sha256; "
+                f"requested base matches the legacy default {MODEL_NAME!r} by name only"
+            )
+    else:
+        meta_base_explicit = meta.get("base_model")
+        if meta_base_explicit is not None:
+            if resolve_model_ref(str(meta_base_explicit)) != MODEL_NAME:
+                sys.exit(
+                    f"--reuse-audio: meta says base_model={meta_base_explicit!r} but CLI has no "
+                    "--base-model (this adapter variant was rendered on a custom base; pass "
+                    "--base-model <that dir>)"
+                )
+        elif meta.get("model") not in (None, MODEL_NAME):
+            # merged-model render must not be reused as a base/adapter variant
+            sys.exit(
+                f"--reuse-audio: meta says model={meta.get('model')!r} but CLI has no --model "
+                "(this audio was rendered with a merged model; pass --model <that dir>)"
+            )
     # adapter identity: content hash when present, loud basename-only fallback otherwise
     meta_adapter = meta.get("lora_adapter")
     meta_adapter_sha = meta.get("adapter_sha256")
@@ -175,9 +273,7 @@ def stage_reuse(args, audio_dir: Path, results_dir: Path) -> dict:
             )
     else:
         if Path(str(meta_adapter)).name != Path(str(args.lora_adapter)).name:
-            sys.exit(
-                f"--reuse-audio: lora_adapter mismatch: meta {meta_adapter!r} != CLI {args.lora_adapter!r}"
-            )
+            sys.exit(f"--reuse-audio: lora_adapter mismatch: meta {meta_adapter!r} != CLI {args.lora_adapter!r}")
         if meta_adapter is not None:
             print(
                 f"[warn] WEAK ADAPTER CHECK: {meta_path} has no adapter_sha256 (predates the content-hash field); "
@@ -189,8 +285,7 @@ def stage_reuse(args, audio_dir: Path, results_dir: Path) -> dict:
         cli_val = getattr(args, field.replace("-", "_"))
         if (meta.get("params") or {}).get(field) != cli_val:
             sys.exit(
-                f"--reuse-audio: {field} mismatch: meta {(meta.get('params') or {}).get(field)!r} "
-                f"!= CLI {cli_val!r}"
+                f"--reuse-audio: {field} mismatch: meta {(meta.get('params') or {}).get(field)!r} != CLI {cli_val!r}"
             )
 
     for p in meta.get("per_phrase", []):
@@ -200,8 +295,7 @@ def stage_reuse(args, audio_dir: Path, results_dir: Path) -> dict:
         disk_sha = hashlib.sha256(wav.read_bytes()).hexdigest()
         if p.get("wav_sha256") != disk_sha:
             sys.exit(
-                f"--reuse-audio: wav_sha256 mismatch for {p['id']}: "
-                f"meta {p.get('wav_sha256')!r} != disk {disk_sha!r}"
+                f"--reuse-audio: wav_sha256 mismatch for {p['id']}: meta {p.get('wav_sha256')!r} != disk {disk_sha!r}"
             )
 
     # SIM anchor integrity: refs hash must match previously recorded results
@@ -237,10 +331,14 @@ def stage_wer(args, audio_dir: Path, results_dir: Path, variant: str) -> tuple[d
     cmd = [
         str(PROJECT_PYTHON),
         str(ROOT / "mita" / "eval" / "wer.py"),
-        "--phrases", args.phrases,
-        "--audio-dir", str(audio_dir),
-        "--out", str(wer_json),
-        "--variant", variant,
+        "--phrases",
+        args.phrases,
+        "--audio-dir",
+        str(audio_dir),
+        "--out",
+        str(wer_json),
+        "--variant",
+        variant,
     ]
     if args.limit > 0:
         cmd += ["--limit", str(args.limit)]
@@ -357,6 +455,7 @@ def update_index(results_dir: Path, variant: str, merged: dict) -> None:
         "instruct": merged["instruct"],
         "lora_adapter": merged["lora_adapter"],
         "model": merged.get("model"),
+        **({"base_model": merged["base_model"]} if merged.get("base_model") is not None else {}),
         "seed": merged["seed"],
         "limit": merged.get("limit"),
         "n_phrases": merged.get("n_phrases"),
@@ -396,7 +495,7 @@ def main() -> None:
 
     print(
         f"=== variant {args.variant} | instruct={args.instruct!r} | adapter={args.lora_adapter} "
-        f"| model={args.model} ==="
+        f"| model={args.model} | base_model={args.base_model} ==="
     )
 
     if args.reuse_audio:
@@ -427,6 +526,8 @@ def main() -> None:
         "created": datetime.now(UTC).isoformat(timespec="seconds"),
         "instruct": args.instruct,
         "lora_adapter": args.lora_adapter,
+        # resolved explicit base model dir (absent/None for default-base or legacy renders)
+        "base_model": gen_meta.get("base_model"),
         # resolved model id (MODEL_NAME or absolute path), not the raw CLI string
         "model": gen_meta.get("model", args.model),
         "seed": args.seed,

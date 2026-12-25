@@ -1,6 +1,8 @@
 r"""Tokenize the finetune manifests into WebDataset shards; run with the vendor venv, NOT the project .venv.
 
 Usage: vendor\OmniVoice\.venv\Scripts\python.exe mita\data\tokenize_shards.py --calibrate | --split train|dev|all
+       [--dataset-dir data/finetune] [--manifest-dir DIR] [--shards-dir DIR]
+       [--calib-dir DIR] [--log-dir DIR] [--tokenizer-path DIR] [--force]
 """
 
 import argparse
@@ -18,12 +20,12 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
 ROOT = Path(__file__).resolve().parents[2]
-FINETUNE = ROOT / "data" / "finetune"
-MANIFESTS = {"train": FINETUNE / "manifest_train.jsonl", "dev": FINETUNE / "manifest_dev.jsonl"}
-SHARDS = FINETUNE / "shards"
+DEFAULT_DATASET_DIR = ROOT / "data" / "finetune"
 CALIB_DIR = ROOT / "tmp" / "shards_calib"
+LOG_DIR = ROOT / "logs"
 CALIB_ROWS = 20
 CALIB_SEED = 20261115
+CALIB_MANIFEST_NAME = "manifest_calib.jsonl"
 EXPECTED_FRAME_RATE = 25
 TOKENIZER_REPO = "k2-fsa/OmniVoice"
 HF_HUB = Path.home() / ".cache" / "huggingface" / "hub" / "models--k2-fsa--OmniVoice" / "snapshots"
@@ -44,6 +46,14 @@ GOPEN_REWRITE = r"([A-Za-z]):\\=file:///\1:/"
 def die(msg: str) -> None:
     print(f"ABORT: {msg}", file=sys.stderr)
     sys.exit(1)
+
+
+def nearest_existing(path: Path) -> Path:
+    """Return path or its nearest existing ancestor (for disk_usage on a not-yet-created dir)."""
+    p = path
+    while not p.exists() and p.parent != p:
+        p = p.parent
+    return p
 
 
 # ---------------------------------------------------------------------------
@@ -109,7 +119,7 @@ def read_manifest(path: Path) -> list[dict]:
     return rows
 
 
-def preflight(rows: list[dict], split: str, tokenizer_dir: Path) -> None:
+def preflight(rows: list[dict], split: str, tokenizer_dir: Path, shards_root: Path) -> None:
     errs = []
     for i, row in enumerate(rows):
         rid = row.get("id", f"row{i}")
@@ -128,7 +138,7 @@ def preflight(rows: list[dict], split: str, tokenizer_dir: Path) -> None:
         import omnivoice  # noqa: F401
     except ImportError as e:
         errs.append(f"omnivoice not importable: {e}")
-    free_gb = shutil.disk_usage(str(SHARDS if SHARDS.exists() else ROOT)).free / 1e9
+    free_gb = shutil.disk_usage(str(nearest_existing(shards_root))).free / 1e9
     if free_gb < 2.0:
         errs.append(f"free disk {free_gb:.1f} GB < 2 GB")
     if errs:
@@ -145,7 +155,8 @@ def preflight(rows: list[dict], split: str, tokenizer_dir: Path) -> None:
 def stale_guard(split_dir: Path, force: bool) -> None:
     if not split_dir.exists():
         return
-    stale = [p for p in split_dir.rglob("*") if p.is_file() and p.suffix in (".tar", ".jsonl")]
+    stale = [p for p in split_dir.rglob("*")
+             if p.is_file() and p.suffix in (".tar", ".jsonl") and p.name != CALIB_MANIFEST_NAME]
     stale += [split_dir / "data.lst", split_dir / "errors.jsonl"]
     stale = [p for p in stale if p.is_file()]
     if not stale:
@@ -170,10 +181,9 @@ def stale_guard(split_dir: Path, force: bool) -> None:
 # Upstream run
 # ---------------------------------------------------------------------------
 
-def run_upstream(split: str, manifest: Path, out_dir: Path, tokenizer_dir: Path) -> None:
-    logs = ROOT / "logs"
-    logs.mkdir(parents=True, exist_ok=True)
-    log_path = logs / f"tokenize_{split}.log"
+def run_upstream(split: str, manifest: Path, out_dir: Path, tokenizer_dir: Path, log_dir: Path) -> None:
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / f"tokenize_{split}.log"
     cmd = [
         sys.executable, "-m", "omnivoice.scripts.extract_audio_tokens",
         "--input_jsonl", str(manifest),
@@ -239,6 +249,16 @@ def manifest_total_duration(rows: list[dict]) -> float:
         info = sf.info(row["audio_path"])
         total += info.frames / info.samplerate
     return total
+
+
+def check_errors_jsonl(out_dir: Path) -> tuple[bool, str]:
+    errors_path = out_dir / "errors.jsonl"
+    errors_size = errors_path.stat().st_size if errors_path.is_file() else -1
+    if errors_size == 0:
+        return True, f"{errors_path} (0 bytes)"
+    if errors_size > 0:
+        return False, f"{errors_path} ({errors_size} bytes, expected empty)"
+    return False, f"{errors_path} MISSING"
 
 
 def verify(out_dir: Path, manifest_rows: list[dict], frame_rate: int) -> list[tuple[str, bool, str]]:
@@ -336,6 +356,9 @@ def verify(out_dir: Path, manifest_rows: list[dict], frame_rate: int) -> list[tu
     results.append(("6 sum(audio_duration) within 0.5% of manifest",
                     ok, f"shards {shard_dur / 60:.2f} min vs manifest "
                         f"{manifest_dur / 60:.2f} min (rel {rel * 100:.3f}%)"))
+
+    errors_ok, errors_detail = check_errors_jsonl(out_dir)
+    results.append(("7 errors.jsonl present and empty", errors_ok, errors_detail))
     return results
 
 
@@ -343,7 +366,7 @@ def verify(out_dir: Path, manifest_rows: list[dict], frame_rate: int) -> list[tu
 # Calibration: push shard samples through the real training processor
 # ---------------------------------------------------------------------------
 
-def run_calibration(out_dir: Path) -> None:
+def run_calibration(out_dir: Path, tokenizer_dir: Path) -> None:
     import random as _random
 
     os.environ["GOPEN_REWRITE"] = GOPEN_REWRITE  # wds.WebDataset reads the shard tars via gopen
@@ -353,7 +376,11 @@ def run_calibration(out_dir: Path) -> None:
     from omnivoice.models.omnivoice import _resolve_model_path
     from transformers import AutoTokenizer
 
-    tok_path = _resolve_model_path(TOKENIZER_REPO)
+    tok_parent = tokenizer_dir.parent
+    if (tok_parent / "tokenizer.json").is_file() and (tok_parent / "tokenizer_config.json").is_file():
+        tok_path = str(tok_parent)  # snapshot/model dir that owns this audio_tokenizer
+    else:
+        tok_path = _resolve_model_path(TOKENIZER_REPO)
     tokenizer = AutoTokenizer.from_pretrained(tok_path)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
@@ -415,13 +442,22 @@ def run_calibration(out_dir: Path) -> None:
 # Driver
 # ---------------------------------------------------------------------------
 
-def tokenize_split(split: str, manifest: Path, out_dir: Path, tokenizer_dir: Path, force: bool) -> None:
+def tokenize_split(
+    split: str,
+    manifest: Path,
+    out_dir: Path,
+    tokenizer_dir: Path,
+    *,
+    force: bool,
+    log_dir: Path,
+    shards_root: Path,
+) -> None:
     print(f"=== tokenize {split}: {manifest.name} -> {out_dir} ===")
     rows = read_manifest(manifest)
-    preflight(rows, split, tokenizer_dir)
+    preflight(rows, split, tokenizer_dir, shards_root)
     stale_guard(out_dir, force)
     out_dir.mkdir(parents=True, exist_ok=True)
-    run_upstream(split, manifest, out_dir, tokenizer_dir)
+    run_upstream(split, manifest, out_dir, tokenizer_dir, log_dir)
     frame_rate = load_frame_rate(tokenizer_dir)
     results = verify(out_dir, rows, frame_rate)
     shard_rows = read_shard_labels(out_dir)
@@ -439,32 +475,71 @@ def tokenize_split(split: str, manifest: Path, out_dir: Path, tokenizer_dir: Pat
     print(f"  {split}: ALL CHECKS PASSED")
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--calibrate", action="store_true",
-                      help=f"tokenize {CALIB_ROWS} train rows -> {CALIB_DIR} + processor calibration")
+                      help=f"tokenize {CALIB_ROWS} train rows -> --calib-dir + processor calibration")
     mode.add_argument("--split", choices=["train", "dev", "all"])
+    ap.add_argument("--dataset-dir", default=str(DEFAULT_DATASET_DIR),
+                    help="dataset dir with manifest_{train,dev}.jsonl and shards/ (default: data/finetune)")
+    ap.add_argument("--manifest-dir", default=None,
+                    help="override dir holding manifest_train.jsonl / manifest_dev.jsonl")
+    ap.add_argument("--shards-dir", default=None,
+                    help="override output shards root (train/ and dev/ are created inside)")
+    ap.add_argument("--calib-dir", default=str(CALIB_DIR), help="scratch output dir for --calibrate")
+    ap.add_argument("--log-dir", default=str(LOG_DIR), help="directory for upstream tokenizer logs")
     ap.add_argument("--force", action="store_true", help="delete existing shard output in the target split dir")
     ap.add_argument("--tokenizer-path", default=None, help="override the auto-discovered audio_tokenizer dir")
-    args = ap.parse_args()
+    return ap
+
+
+def resolve_layout(args: argparse.Namespace) -> tuple[dict[str, Path], Path]:
+    """Manifest files by split and shard root; defaults reproduce the v1 data/finetune layout."""
+    dataset_dir = Path(args.dataset_dir).expanduser().resolve()
+    manifest_dir = (Path(args.manifest_dir).expanduser().resolve()
+                    if args.manifest_dir else dataset_dir)
+    shards_root = (Path(args.shards_dir).expanduser().resolve()
+                   if args.shards_dir else dataset_dir / "shards")
+    manifests = {
+        "train": manifest_dir / "manifest_train.jsonl",
+        "dev": manifest_dir / "manifest_dev.jsonl",
+    }
+    return manifests, shards_root
+
+
+def write_calib_manifest(calib_dir: Path, rows: list[dict]) -> Path:
+    """Create calib_dir and write its calibration manifest inside it (unique per calib dir)."""
+    calib_dir.mkdir(parents=True, exist_ok=True)
+    calib_manifest = calib_dir / CALIB_MANIFEST_NAME
+    calib_manifest.write_text(
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8"
+    )
+    return calib_manifest
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    manifests, shards_root = resolve_layout(args)
+    calib_dir = Path(args.calib_dir).expanduser().resolve()
+    log_dir = Path(args.log_dir).expanduser().resolve()
 
     tokenizer_dir = discover_tokenizer(args.tokenizer_path)
     print(f"tokenizer: {tokenizer_dir}")
+    print(f"manifests: {manifests['train'].parent}  shards: {shards_root}")
 
     if args.calibrate:
-        rows = read_manifest(MANIFESTS["train"])[:CALIB_ROWS]
-        calib_manifest = ROOT / "tmp" / "manifest_calib.jsonl"
-        calib_manifest.write_text(
-            "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8"
-        )
-        tokenize_split("calib", calib_manifest, CALIB_DIR, tokenizer_dir, args.force)
-        run_calibration(CALIB_DIR)
+        rows = read_manifest(manifests["train"])[:CALIB_ROWS]
+        calib_manifest = write_calib_manifest(calib_dir, rows)
+        tokenize_split("calib", calib_manifest, calib_dir, tokenizer_dir, force=args.force,
+                       log_dir=log_dir, shards_root=calib_dir)
+        run_calibration(calib_dir, tokenizer_dir)
         return
 
     splits = ["train", "dev"] if args.split == "all" else [args.split]
     for split in splits:
-        tokenize_split(split, MANIFESTS[split], SHARDS / split, tokenizer_dir, args.force)
+        tokenize_split(split, manifests[split], shards_root / split, tokenizer_dir, force=args.force,
+                       log_dir=log_dir, shards_root=shards_root)
 
 
 if __name__ == "__main__":

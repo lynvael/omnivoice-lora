@@ -18,7 +18,7 @@ import omnivoice.utils.voice_design as vd
 from omnivoice.models import omnivoice as om
 from omnivoice.models.omnivoice import OmniVoice
 
-MODEL_NAME = "k2-fsa/OmniVoice"
+from mita.runtime.model_args import MODEL_NAME, validate_model_selection
 
 # A compact dir (mita/model/build_compact_model.py, ADR-0001 option D) ships only
 # the audio tokenizer's decode path and carries this marker.
@@ -110,9 +110,7 @@ def _strip_audio_tokenizer_encoder(tok, marker, weights_path, marker_path):
         bytes_freed += b
         del mod
     if set(removed) != set(modules):
-        raise RuntimeError(
-            f"removed {sorted(removed)} but {marker_path} says to drop {sorted(modules)}"
-        )
+        raise RuntimeError(f"removed {sorted(removed)} but {marker_path} says to drop {sorted(modules)}")
 
     model_dir = marker_path.parent.parent
 
@@ -153,8 +151,7 @@ def _verify_tokenizer_bytes(weights_path, marker, marker_path):
         )
     if want_sha is None:
         print(
-            f"[compact] warning: {marker_path} has no dst_sha256; "
-            "tokenizer bytes not verified",
+            f"[compact] warning: {marker_path} has no dst_sha256; tokenizer bytes not verified",
             flush=True,
         )
         return
@@ -247,9 +244,7 @@ def patch_instruct(instruct: str) -> None:
         assert om._resolve_instruct(item) == item, (
             f"instruct patch not visible through omnivoice.models.omnivoice for {item!r}"
         )
-    assert om._resolve_instruct("female, young adult") == "female, young adult", (
-        "native instruct broken after patch"
-    )
+    assert om._resolve_instruct("female, young adult") == "female, young adult", "native instruct broken after patch"
 
 
 def load_model(
@@ -257,20 +252,26 @@ def load_model(
     dtype=None,
     lora_adapter: str | None = None,
     model: str | None = None,
+    base_model: str | None = None,
 ):
-    """Load OmniVoice once; optionally attach a LoRA adapter or a merged/compact ``model`` dir."""
+    """Load OmniVoice once; optionally attach a LoRA adapter or a merged/compact ``model`` dir.
+
+    ``base_model`` is the model loaded before applying ``lora_adapter`` (default MODEL_NAME).
+    It requires ``lora_adapter`` and is mutually exclusive with the standalone ``model`` dir.
+    Compact-dir CPU-first handling follows the dir actually loaded (``model`` or ``base_model``).
+    """
+    validate_model_selection(lora_adapter=lora_adapter, model=model, base_model=base_model)
     import torch
 
-    orig_tok_class = _install_cpu_first_tokenizer(model, device)
+    source = model or base_model or MODEL_NAME
+    orig_tok_class = _install_cpu_first_tokenizer(source, device)
     try:
-        loaded = OmniVoice.from_pretrained(
-            model or MODEL_NAME, device_map=device, dtype=dtype or torch.float16
-        )
+        loaded = OmniVoice.from_pretrained(source, device_map=device, dtype=dtype or torch.float16)
     finally:
         if orig_tok_class is not None:
             om.HiggsAudioV2TokenizerModel = orig_tok_class
     if orig_tok_class is not None:
-        _assert_compact_stripped(loaded, model)
+        _assert_compact_stripped(loaded, source)
     if lora_adapter:
         from omnivoice.utils.lora import load_lora_adapter
 

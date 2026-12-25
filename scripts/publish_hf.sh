@@ -15,7 +15,7 @@
 # without --yes).
 #
 # Allowlist (nothing else is ever uploaded):
-#   models_compact/         -> models_compact/
+#   models/                 -> models/
 #   models_compact_pruned/  -> models_compact_pruned/
 #   models_gguf/            -> models_gguf/
 #   build/                  -> build/
@@ -52,7 +52,7 @@ Options:
   -h, --help Show this help.
 
 Upload allowlist:
-  models_compact/         -> models_compact/
+  models/                 -> models/
   models_compact_pruned/  -> models_compact_pruned/
   models_gguf/            -> models_gguf/
   build/                  -> build/
@@ -141,7 +141,7 @@ fi
 HUB_VERSION="$("$PY" -c "import huggingface_hub; print(huggingface_hub.__version__)")"
 
 MISSING=0
-for d in models_compact models_compact_pruned models_gguf build; do
+for d in models models_compact_pruned models_gguf build; do
   if [ ! -d "$d" ]; then
     echo "ERROR: missing directory: $d/" >&2
     MISSING=1
@@ -164,7 +164,7 @@ print_cmd() {
 }
 
 print_all_cmds() {
-  print_cmd models_compact models_compact
+  print_cmd models models
   print_cmd models_compact_pruned models_compact_pruned
   print_cmd models_gguf models_gguf
   print_cmd build build
@@ -209,7 +209,7 @@ if ! "$PY" -m huggingface_hub.cli.hf auth whoami; then
 fi
 echo
 
-upload_item models_compact models_compact 1
+upload_item models models 1
 upload_item models_compact_pruned models_compact_pruned 2
 upload_item models_gguf models_gguf 3
 upload_item build build 4

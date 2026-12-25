@@ -31,6 +31,54 @@ MARKER = "MERGE_IN_PROGRESS"
 DISK_HEADROOM = 1.15  # +15% over base weights + audio_tokenizer
 DEFAULT_BASE = "k2-fsa/OmniVoice"
 
+_HF_SNAPSHOT_RE = re.compile(
+    r"models--(?P<ns>[^/\\]+?)--(?P<repo>[^/\\]+?)[/\\]+snapshots[/\\]+(?P<commit>[^/\\]+)",
+    re.IGNORECASE,
+)
+_REPO_ID_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+
+
+def _hf_snapshot_ref(ref: str) -> tuple[str, str, str] | None:
+    """(namespace, repo, commit) lowercased from a path under models--ns--repo/snapshots/<commit>."""
+    m = _HF_SNAPSHOT_RE.search(ref.replace("\\", "/"))
+    if not m:
+        return None
+    return (m.group("ns").lower(), m.group("repo").lower(), m.group("commit").lower())
+
+
+def _repo_id(ref: str) -> tuple[str, str] | None:
+    s = ref.strip()
+    if not _REPO_ID_RE.fullmatch(s):
+        return None
+    ns, repo = s.split("/", 1)
+    return ns.lower(), repo.lower()
+
+
+def base_refs_equivalent(trained_from: str | None, base_path: str | Path) -> bool:
+    """Whether the adapter's base_model_name_or_path identifies the same base as base_path.
+
+    Accepts: exact normalized path match; same HF cache snapshot identity
+    (models--<ns>--<repo>/snapshots/<commit>, independent of the cache root, OS or case);
+    or a bare repo id (ns/repo) vs a local base path under the matching models--ns--repo/snapshots/...
+    Different repos/commits and unrelated non-cache paths stay mismatches. No torch import.
+    """
+    if not trained_from:
+        return False
+    trained, base = str(trained_from), str(base_path)
+    if os.path.normcase(os.path.normpath(trained)) == os.path.normcase(os.path.normpath(base)):
+        return True
+    t_snap, b_snap = _hf_snapshot_ref(trained), _hf_snapshot_ref(base)
+    if t_snap is not None and b_snap is not None:
+        return t_snap == b_snap
+    t_repo, b_repo = _repo_id(trained), _repo_id(base)
+    if t_repo is not None and b_snap is not None:
+        return t_repo == (b_snap[0], b_snap[1])
+    if b_repo is not None and t_snap is not None:
+        return b_repo == (t_snap[0], t_snap[1])
+    if t_repo is not None and b_repo is not None:
+        return t_repo == b_repo
+    return False
+
 
 def die(msg: str) -> None:
     print(f"ABORT: {msg}", file=sys.stderr)
@@ -139,11 +187,10 @@ def preflight(args) -> dict:
           f"{how}: {base} (model.safetensors "
           f"{fmt_bytes(base_w.stat().st_size) if base_w.is_file() else 'MISSING'})")
 
-    # merging into a base revision other than the trained-from one is silently wrong: require exact match
+    # merging into a base revision other than the trained-from one is silently wrong: require same
+    # snapshot (exact path, HF cache snapshot identity, or repo id vs cache snapshot).
     trained_from = adapter_cfg.get("base_model_name_or_path")
-    want = os.path.normcase(os.path.normpath(trained_from)) if trained_from else None
-    got = os.path.normcase(os.path.normpath(str(base)))
-    base_match = want is not None and want == got
+    base_match = base_refs_equivalent(trained_from, base)
     detail = "match" if base_match else f"adapter says {trained_from!r} but base is {str(base)!r}"
     if not base_match and trained_from:
         detail += f" (or pass --base-model {_q(trained_from)} to merge into the snapshot it was trained from)"

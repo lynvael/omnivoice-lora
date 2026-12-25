@@ -63,10 +63,20 @@ set PY=vendor\OmniVoice\.venv\Scripts\python.exe
 %PY% -m mita.train.launch_train --smoke
 %PY% -m mita.train.launch_train --smoke --yes
 %PY% -m mita.train.launch_train --full --yes
+%PY% -m mita.train.launch_train --v3
+%PY% -m mita.train.launch_train --v3 --yes
 %PY% -m mita.train.soup_lora --name soup-345 --steps 300 400 500
 %PY% -m mita.train.merge_lora --checkpoint runs\mita_v1\soup-345 --out-dir models --yes
 %PY% -m mita.model.build_compact_model --src models --dst models_compact
 %PY% -m mita.model.prune_text_vocab --src models_compact --dst models_compact_pruned
+```
+
+**Пересборка всех артефактов** из checkpoint или soup одной командой (dry-run по умолчанию; `--yes` собирает `models` → `models_compact_pruned` → `models_gguf`, промежуточный `models_compact` удаляется; существующие артефакты заменяются только с `--force`, старые бэкапятся и восстанавливаются при ошибке):
+
+```cmd
+%PY% -m mita.model.rebuild_models --checkpoint runs\mita_clean_run1\checkpoint-2400 --force
+%PY% -m mita.model.rebuild_models --checkpoint runs\mita_clean_run1\checkpoint-2400 --force --yes
+%PY% -m mita.model.rebuild_models --soup runs\mita_v1\soup-345 --force --yes
 ```
 
 **Инференс и оценка.**
