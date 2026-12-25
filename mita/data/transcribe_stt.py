@@ -1,5 +1,5 @@
-"""Transcribe Mita-family clips (data/manifest.jsonl, is_mita=true) with faster-whisper (large-v3, ru).
-Output: data/manifest_stt.jsonl, one line per clip: id, location, audio_path, stt_result."""
+"""Transcribe Mita-family clips (data/raw/manifest.jsonl, is_mita=true) with faster-whisper (large-v3, ru).
+Output: data/raw/manifest_stt.jsonl, one line per clip: id, location, audio_path, stt_result."""
 
 import argparse
 import json
@@ -11,8 +11,8 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-MANIFEST = ROOT / "data" / "manifest.jsonl"
-OUT = ROOT / "data" / "manifest_stt.jsonl"
+MANIFEST = ROOT / "data" / "raw" / "manifest.jsonl"
+OUT = ROOT / "data" / "raw" / "manifest_stt.jsonl"
 MODEL_NAME = "large-v3"
 LANGUAGE = "ru"
 BEAM_SIZE = 5

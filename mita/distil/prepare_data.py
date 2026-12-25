@@ -3,7 +3,7 @@
 
 Что делает
 ----------
-1) Читает строки Mita из ``data/finetune/manifest_train.jsonl`` (поля ``id``,
+1) Читает строки Mita из ``data/raw/finetune/manifest_train.jsonl`` (поля ``id``,
    ``text``), убирает дубли по точному тексту (оставляет первую строку-источник)
    и исключает тексты из held-out ``eval/phrases.jsonl``.
 2) Детерминированно сэмплирует ``--limit`` уникальных фраз (seed по умолчанию 42)
@@ -78,7 +78,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 
-SOURCE_DEFAULT = "data/finetune/manifest_train.jsonl"
+SOURCE_DEFAULT = "data/raw/finetune/manifest_train.jsonl"
 EVAL_DEFAULT = "eval/phrases.jsonl"
 OUT_DIR_DEFAULT = "data/distil"
 DEFAULT_LIMIT = 100

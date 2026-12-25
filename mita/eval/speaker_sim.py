@@ -24,7 +24,7 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-FINETUNE_MANIFEST = ROOT / "data" / "finetune" / "manifest_train.jsonl"
+FINETUNE_MANIFEST = ROOT / "data" / "raw" / "finetune" / "manifest_train.jsonl"
 REFS_PATH = ROOT / "eval" / "sim_refs.json"
 PHRASES_PATH = ROOT / "eval" / "phrases.jsonl"
 EVAL_MODELS_DIR = ROOT / "vendor" / "eval_models"

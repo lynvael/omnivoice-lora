@@ -91,7 +91,7 @@ OUT_DEFAULT = "data/distil/long/source_phrases.jsonl"
 REPORT_NAME_DEFAULT = "generation_report.json"
 EVAL_DEFAULT = "eval/phrases.jsonl"
 DEFAULT_EXCLUDES = (
-    "data/finetune/manifest_train.jsonl",
+    "data/raw/finetune/manifest_train.jsonl",
     "data/distil/texts/phrases.jsonl",
 )
 DEFAULT_COUNT = 500

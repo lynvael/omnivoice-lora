@@ -71,12 +71,12 @@ def char_allowed(ch: str) -> bool:
 # (relpath, text fields): required gate core + optional strengtheners (warned if missing).
 GATE_FILES_REQUIRED = [
     ("eval/phrases.jsonl", ("text", "text_ref")),
-    ("data/manifest_mita.jsonl", ("text", "text_final")),
+    ("data/raw/manifest_mita.jsonl", ("text", "text_final")),
 ]
 GATE_FILES_OPTIONAL = [
-    ("data/finetune/manifest_train.jsonl", ("text",)),
-    ("data/finetune/manifest_dev.jsonl", ("text",)),
-    ("data/manifest.jsonl", ("text",)),
+    ("data/raw/finetune/manifest_train.jsonl", ("text",)),
+    ("data/raw/finetune/manifest_dev.jsonl", ("text",)),
+    ("data/raw/manifest.jsonl", ("text",)),
 ]
 
 INSTRUCT_TAGS = ["mita", "mita_kind", "mita_cap", "mita_shorthairs", "mita_dream",

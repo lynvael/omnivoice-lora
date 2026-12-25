@@ -3,8 +3,9 @@
 # repository illeniumx/mita (as data/ inside that repo).
 #
 # !!! PRIVATE / PERSONAL DATA !!!
-# data/ contains game voice audio, transcripts, fine-tune/distillation splits
-# and manifests. Upload it ONLY to the private dataset repo below. NEVER
+# data/ contains the canonical dataset, derived views, distillation tooling and
+# raw source data under data/raw/ (game voice audio, transcripts, fine-tune
+# splits, manifests). Upload it ONLY to the private dataset repo below. NEVER
 # upload data/ to the model repo illeniumx/omnivoice-mita-lora - that repo is
 # for model artifacts only and is handled by scripts/publish_hf.sh.
 #
@@ -161,7 +162,7 @@ if [ -n "$ENV_FILES" ]; then
   exit 1
 fi
 
-for expected in audio transcripts finetune distil manifest.jsonl; do
+for expected in dataset omni piper raw distil raw/manifest.jsonl; do
   if [ ! -e "$LOCAL_PATH/$expected" ]; then
     echo "WARN: expected entry not found: $LOCAL_PATH/$expected (continuing)" >&2
   fi

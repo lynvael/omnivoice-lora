@@ -211,9 +211,9 @@ def test_build_phrase_rows_ids_and_counts() -> None:
         {"source_id": "s1", "text": "Привет"},
         {"source_id": "s2", "text": "ok"},
     ]
-    rows = pd.build_phrase_rows(selected, "data/finetune/manifest_train.jsonl", limit=100)
+    rows = pd.build_phrase_rows(selected, "data/raw/finetune/manifest_train.jsonl", limit=100)
     assert [row["phrase_id"] for row in rows] == ["p001", "p002"]
-    assert rows[0]["source"] == "data/finetune/manifest_train.jsonl"
+    assert rows[0]["source"] == "data/raw/finetune/manifest_train.jsonl"
     assert rows[0]["source_id"] == "s1"
     assert rows[0]["chars"] == 6
     assert rows[0]["utf8_bytes"] == 12

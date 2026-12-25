@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the OmniVoice LoRA training manifests (all/train/dev/excluded) under data/finetune/.
+"""Build the OmniVoice LoRA training manifests (all/train/dev/excluded) under data/raw/finetune/.
 
 Run: python mita/data/build_finetune_manifest.py [--text-source manifest|final]
 """
@@ -19,9 +19,9 @@ from pathlib import Path
 from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parents[2]
-MANIFEST = ROOT / "data" / "manifest.jsonl"
-MANIFEST_MITA = ROOT / "data" / "manifest_mita.jsonl"
-OUT_DIR = ROOT / "data" / "finetune"
+MANIFEST = ROOT / "data" / "raw" / "manifest.jsonl"
+MANIFEST_MITA = ROOT / "data" / "raw" / "manifest_mita.jsonl"
+OUT_DIR = ROOT / "data" / "raw" / "finetune"
 AUDIO_DIR = OUT_DIR / "audio"
 
 SEED = 42
@@ -66,7 +66,7 @@ def parse_args() -> argparse.Namespace:
                     "fine-tune.")
     p.add_argument(
         "--text-source", choices=("manifest", "final"), default="manifest",
-        help="training text source: 'manifest' = data/manifest.jsonl "
+        help="training text source: 'manifest' = data/raw/manifest.jsonl "
              "'text' (authoritative, default; fails if text_final "
              "diverges); 'final' = derived view 'text_final' (divergence "
              "reported only)")
