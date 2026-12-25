@@ -3,9 +3,11 @@
 
 Что делает
 ----------
-1) Проверяет датасет из ``build_piper_dataset.py``: наличие
-   ``metadata_train.csv``, ``metadata_val.csv``, ``wavs/``, целостность строк
-   CSV и отсутствие пересечений train/val по файлам и текстам.
+1) Проверяет Piper-представление из ``build_views.py``: наличие
+   ``metadata_train.csv`` и ``metadata_val.csv`` в ``--dataset-dir``
+   (по умолчанию ``data/piper``), WAV-файлов в ``--audio-dir`` (по умолчанию
+   ``data/dataset/audio``), целостность строк CSV и отсутствие пересечений
+   train/val по файлам и текстам.
 2) Локализует отдельный Python тренера (по умолчанию
    ``vendor/piper/.venv/Scripts/python.exe`` на Windows или
    ``vendor/piper/.venv/bin/python`` на POSIX; ``--piper-python`` для
@@ -18,7 +20,7 @@
        python -m piper_tts.train fit \\
          --data.voice_name <voice> \\
          --data.csv_path <dataset>/metadata_train.csv \\
-         --data.audio_dir <dataset>/wavs \\
+         --data.audio_dir <audio_dir> \\
          --model.sample_rate 22050 \\
          --data.espeak_voice ru \\
          --data.cache_dir <run>/cache \\
@@ -72,7 +74,8 @@ from .prepare_data import atomic_write_text, resolve_repo_path, utc_now_iso
 
 ROOT = Path(__file__).resolve().parents[2]
 
-DEFAULT_DATASET_DIR = "data/distil/piper"
+DEFAULT_DATASET_DIR = "data/piper"
+DEFAULT_AUDIO_DIR = "data/dataset/audio"
 DEFAULT_RUN_DIR = "runs/distil_piper"
 DEFAULT_VOICE_NAME = "mita-distil"
 DEFAULT_ESPEAK_VOICE = "ru"
@@ -196,12 +199,12 @@ def _read_piper_metadata_csv(path: Path, audio_dir: Path, label: str) -> list[tu
     return rows
 
 
-def validate_dataset(dataset_dir: Path) -> dict[str, Any]:
+def validate_dataset(dataset_dir: Path, audio_dir: Path) -> dict[str, Any]:
     if not dataset_dir.is_dir():
         raise TrainError(
-            f"Каталог датасета не найден: {dataset_dir}. Сначала запустите python -m mita.distil.build_piper_dataset"
+            f"Каталог датасета не найден: {dataset_dir}. Сначала соберите представление: "
+            "python -m mita.data.build_views --yes"
         )
-    audio_dir = dataset_dir / "wavs"
     if not audio_dir.is_dir():
         raise TrainError(f"Каталог аудио не найден: {audio_dir}")
     train_csv = dataset_dir / "metadata_train.csv"
@@ -274,6 +277,7 @@ def build_train_command(
     *,
     piper_python: Path,
     dataset_dir: Path,
+    audio_dir: Path,
     run_dir: Path,
     voice_name: str,
     espeak_voice: str,
@@ -297,7 +301,7 @@ def build_train_command(
         "--data.csv_path",
         str(dataset_dir / "metadata_train.csv"),
         "--data.audio_dir",
-        str(dataset_dir / "wavs"),
+        str(audio_dir),
         "--model.sample_rate",
         str(sample_rate),
         "--data.espeak_voice",
@@ -468,6 +472,12 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Каталог Piper-датасета, по умолчанию {DEFAULT_DATASET_DIR}",
     )
     parser.add_argument(
+        "--audio-dir",
+        default=DEFAULT_AUDIO_DIR,
+        metavar="DIR",
+        help=f"Каталог WAV-аудио для --data.audio_dir, по умолчанию {DEFAULT_AUDIO_DIR}",
+    )
+    parser.add_argument(
         "--run-dir",
         default=DEFAULT_RUN_DIR,
         metavar="DIR",
@@ -597,7 +607,8 @@ def _print_dry_run(
     print("=== DRY RUN: тренер Piper не запускается, файлы не создаются ===")
     print(
         f"Dataset: {display_path(dataset_dir)} "
-        f"(train {dataset_info['train_clips']} клипов, val {dataset_info['val_clips']} клипов)"
+        f"(train {dataset_info['train_clips']} клипов, val {dataset_info['val_clips']} клипов); "
+        f"audio: {display_path(dataset_info['audio_dir'])}"
     )
     print("Прогрев: " + (f"warmstart {display_path(warmstart_ckpt)}" if warmstart_ckpt else "нет (scratch)"))
     print("Режим: " + mode)
@@ -655,6 +666,7 @@ def run_train(args: argparse.Namespace) -> int:
         raise TrainError("Нельзя смешивать --resume (--ckpt_path) и --warmstart-ckpt (--model.warmstart_ckpt).")
 
     dataset_dir = resolve_repo_path(args.dataset_dir)
+    audio_dir = resolve_repo_path(args.audio_dir)
     run_base_dir = resolve_repo_path(args.run_dir)
     run_dir = run_base_dir / validate_run_id(args.run_id) if args.run_id is not None else run_base_dir
     if args.piper_python is not None:
@@ -672,7 +684,7 @@ def run_train(args: argparse.Namespace) -> int:
         else:
             onnx_output = run_dir / f"{safe_filename_stem(args.voice_name)}.onnx"
 
-    dataset_info = validate_dataset(dataset_dir)
+    dataset_info = validate_dataset(dataset_dir, audio_dir)
 
     warmstart_ckpt: Path | None = None
     if args.warmstart_ckpt is not None:
@@ -688,7 +700,7 @@ def run_train(args: argparse.Namespace) -> int:
         if resume_ckpt is None:
             raise TrainError(f"--resume: чекпоинт *.ckpt не найден в {run_dir}")
 
-    if not args.resume and not args.force and run_dir_has_existing(run_dir):
+    if not args.dry_run and not args.resume and not args.force and run_dir_has_existing(run_dir):
         raise TrainError(
             f"Каталог прогона уже существует и не пуст: {run_dir}. "
             "Используйте --resume для продолжения, --force для перезаписи run_config/лога "
@@ -698,6 +710,7 @@ def run_train(args: argparse.Namespace) -> int:
     argv = build_train_command(
         piper_python=piper_python,
         dataset_dir=dataset_dir,
+        audio_dir=audio_dir,
         run_dir=run_dir,
         voice_name=str(args.voice_name),
         espeak_voice=str(args.espeak_voice),

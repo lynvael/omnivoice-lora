@@ -48,14 +48,25 @@ pyproject.toml, uv.lock, .python-version — корневой uv-проект: �
 set PY=vendor\OmniVoice\.venv\Scripts\python.exe
 ```
 
-**Данные.** Манифест уже собран. Извлечение `python -m mita.data.extract_audio` — одноразовая операция: перезаписывает `data\` целиком, запускайте только при переустановке игры.
+**Данные.** Канонический датасет уже собран в `data\dataset\`: `manifest.jsonl` (1597 клипов: 1437 train / 160 dev, split по фразам, eval-фразы исключены; поля `clip_id`, `phrase_id`, `take`, `split`, `pool`, `source`, `text`, `audio` → `audio\<clip_id>.wav`, `duration_s`, `sample_rate`, `wav_sha256`), `audio\` (WAV 22050 Гц mono PCM_16), `phrases.jsonl`, `split.json`, `report.json`. Вьюхи для моделей строятся из него (только stdlib: годится project `.venv` или `uv run`); по умолчанию dry-run, `--yes` пишет 5 файлов вьюх и проверяет схему/id/sha аудио/WAV-заголовки/split/утечку eval-фраз:
 
 ```cmd
-%PY% -m mita.data.build_finetune_manifest
-%PY% -m mita.data.tokenize_shards --calibrate
-%PY% -m mita.data.tokenize_shards --split train
-%PY% -m mita.data.tokenize_shards --split dev
+.venv\Scripts\python.exe -m mita.data.build_views
+.venv\Scripts\python.exe -m mita.data.build_views --yes
 ```
+
+- `data\omni\` — OmniVoice-вьюха: `manifest_{train,dev}.jsonl` (абсолютные `audio_path` на `data\dataset\audio\`); сюда же `tokenize_shards` пишет шарды в `shards\`.
+- `data\piper\` — Piper-вьюха: `metadata_train.csv` / `metadata_val.csv` (`filename|text`) и `report.json`; аудио не копируется, Piper читает `data\dataset\audio`.
+
+Токенизация шардов идёт из vendor-venv, `--dataset-dir` по умолчанию `data\omni`; если sha канонического манифеста расходится с `data\omni\report.json`, выводится `STALE SHARDS` с командой пересборки:
+
+```cmd
+%PY% -m mita.data.tokenize_shards --calibrate
+%PY% -m mita.data.tokenize_shards --split all
+%PY% -m mita.data.tokenize_shards --split all --force
+```
+
+Тренер Piper (`mita.distil.train_piper`) по умолчанию берёт `--dataset-dir data\piper` и `--audio-dir data\dataset\audio`. `mita.data.extract_audio` и `mita.data.build_finetune_manifest` относятся к старой раскладке (`data\finetune`, `data\audio\ru`, `data\manifest*.jsonl`, `data\transcripts`); старый `data\distil\piper` удалён; сырьё (`data\finetune`, `data\audio\ru`, `data\manifest*.jsonl`, `data\transcripts`) текущим пайплайном не читается, но оставлено (на `data\finetune\audio` ссылается замороженный `eval\sim_refs.json`); извлечение из игры и пересборка канонического датасета — отдельная ручная операция.
 
 **Тренировка и адаптер.** `launch_train` и `merge_lora` по умолчанию dry-run, `--yes` выполняет.
 

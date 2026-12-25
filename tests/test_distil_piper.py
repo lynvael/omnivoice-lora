@@ -473,23 +473,32 @@ def _make_train_dataset(
     *,
     train_rows: list[tuple[str, str]] | None = None,
     val_rows: list[tuple[str, str]] | None = None,
-) -> Path:
+) -> tuple[Path, Path]:
     dataset = root / "piper_dataset"
-    wavs = dataset / "wavs"
-    wavs.mkdir(parents=True, exist_ok=True)
+    dataset.mkdir(parents=True, exist_ok=True)
+    audio_dir = root / "dataset" / "audio"
+    audio_dir.mkdir(parents=True, exist_ok=True)
     train_rows = train_rows or [("a1.wav", "Привет один"), ("a2.wav", "Привет два")]
     val_rows = val_rows or [("v1.wav", "Валид фраза")]
     for filename, _ in [*train_rows, *val_rows]:
-        (wavs / filename).write_bytes(b"RIFFfake-wave")
+        (audio_dir / filename).write_bytes(b"RIFFfake-wave")
     (dataset / "metadata_train.csv").write_text(
         "".join(f"{name}|{text}\n" for name, text in train_rows), encoding="utf-8"
     )
     (dataset / "metadata_val.csv").write_text("".join(f"{name}|{text}\n" for name, text in val_rows), encoding="utf-8")
-    return dataset
+    return dataset, audio_dir
 
 
-def _train_args(dataset: Path, run_dir: Path, *extra: str) -> list[str]:
-    return ["--dataset-dir", str(dataset), "--run-dir", str(run_dir), *extra]
+def _train_args(dataset: Path, audio_dir: Path, run_dir: Path, *extra: str) -> list[str]:
+    return [
+        "--dataset-dir",
+        str(dataset),
+        "--audio-dir",
+        str(audio_dir),
+        "--run-dir",
+        str(run_dir),
+        *extra,
+    ]
 
 
 def test_default_piper_python_paths() -> None:
@@ -497,8 +506,17 @@ def test_default_piper_python_paths() -> None:
     assert tp.default_piper_python(Path("repo"), "posix") == Path("repo/vendor/piper/.venv/bin/python")
 
 
+def test_parser_defaults_point_to_canonical_views() -> None:
+    args = tp.build_parser().parse_args([])
+    assert args.dataset_dir == "data/piper"
+    assert args.audio_dir == "data/dataset/audio"
+    assert args.run_dir == "runs/distil_piper"
+    assert args.dry_run is False
+
+
 def test_build_train_command_flags_and_warmstart_resume_exclusion(tmp_path: Path) -> None:
     dataset = tmp_path / "dataset"
+    audio_dir = tmp_path / "canonical_audio"
     run_dir = tmp_path / "run"
     cache_dir = run_dir / "cache"
     config_path = run_dir / "config.json"
@@ -509,6 +527,7 @@ def test_build_train_command_flags_and_warmstart_resume_exclusion(tmp_path: Path
     cmd = tp.build_train_command(
         piper_python=python,
         dataset_dir=dataset,
+        audio_dir=audio_dir,
         run_dir=run_dir,
         voice_name="mita-distil",
         espeak_voice="ru",
@@ -522,7 +541,7 @@ def test_build_train_command_flags_and_warmstart_resume_exclusion(tmp_path: Path
     assert cmd[:4] == [str(python), "-m", "piper_tts.train", "fit"]
     assert cmd[cmd.index("--data.voice_name") + 1] == "mita-distil"
     assert cmd[cmd.index("--data.csv_path") + 1] == str(dataset / "metadata_train.csv")
-    assert cmd[cmd.index("--data.audio_dir") + 1] == str(dataset / "wavs")
+    assert cmd[cmd.index("--data.audio_dir") + 1] == str(audio_dir)
     assert cmd[cmd.index("--model.sample_rate") + 1] == "22050"
     assert cmd[cmd.index("--data.espeak_voice") + 1] == "ru"
     assert cmd[cmd.index("--data.cache_dir") + 1] == str(cache_dir)
@@ -537,6 +556,7 @@ def test_build_train_command_flags_and_warmstart_resume_exclusion(tmp_path: Path
     resume_cmd = tp.build_train_command(
         piper_python=python,
         dataset_dir=dataset,
+        audio_dir=audio_dir,
         run_dir=run_dir,
         voice_name="mita-distil",
         espeak_voice="ru",
@@ -554,6 +574,7 @@ def test_build_train_command_flags_and_warmstart_resume_exclusion(tmp_path: Path
         tp.build_train_command(
             piper_python=python,
             dataset_dir=dataset,
+            audio_dir=audio_dir,
             run_dir=run_dir,
             voice_name="mita-distil",
             espeak_voice="ru",
@@ -601,20 +622,30 @@ def test_check_trainer_python_missing_success_and_import_failure(
 
 
 def test_validate_dataset_rejects_overlap_and_missing_files(tmp_path: Path) -> None:
-    dataset = _make_train_dataset(tmp_path)
-    info = tp.validate_dataset(dataset)
+    dataset, audio_dir = _make_train_dataset(tmp_path)
+    info = tp.validate_dataset(dataset, audio_dir)
     assert info["train_clips"] == 2
     assert info["val_clips"] == 1
+    assert info["audio_dir"] == audio_dir
 
     (dataset / "metadata_val.csv").write_text("v1.wav|Привет один\n", encoding="utf-8")
     with pytest.raises(tp.TrainError) as exc_info:
-        tp.validate_dataset(dataset)
+        tp.validate_dataset(dataset, audio_dir)
     assert "текстам" in str(exc_info.value)
 
     (dataset / "metadata_val.csv").write_text("a1.wav|Совсем другой валид\n", encoding="utf-8")
     with pytest.raises(tp.TrainError) as exc_info:
-        tp.validate_dataset(dataset)
+        tp.validate_dataset(dataset, audio_dir)
     assert "файлам" in str(exc_info.value)
+
+    (audio_dir / "a1.wav").unlink()
+    with pytest.raises(tp.TrainError) as exc_info:
+        tp.validate_dataset(dataset, audio_dir)
+    assert "аудиофайл не найден" in str(exc_info.value)
+
+    with pytest.raises(tp.TrainError) as exc_info:
+        tp.validate_dataset(dataset, tmp_path / "missing_audio_dir")
+    assert "Каталог аудио не найден" in str(exc_info.value)
 
 
 # --------------------------------------------------------------------------- #
@@ -623,7 +654,7 @@ def test_validate_dataset_rejects_overlap_and_missing_files(tmp_path: Path) -> N
 
 
 def test_train_dry_run_no_writes_no_trainer_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
-    dataset = _make_train_dataset(tmp_path)
+    dataset, audio_dir = _make_train_dataset(tmp_path)
     runs_base = tmp_path / "runs"
     fake_python = tmp_path / "missing_python"
     warmstart = tmp_path / "medium.ckpt"
@@ -637,6 +668,7 @@ def test_train_dry_run_no_writes_no_trainer_env(tmp_path: Path, monkeypatch: pyt
     rc = tp.main(
         _train_args(
             dataset,
+            audio_dir,
             runs_base,
             "--run-id",
             "smoke",
@@ -672,6 +704,7 @@ def test_train_dry_run_no_writes_no_trainer_env(tmp_path: Path, monkeypatch: pyt
     rc = tp.main(
         _train_args(
             dataset,
+            audio_dir,
             runs_base,
             "--run-id",
             "scratch-plan",
@@ -689,14 +722,39 @@ def test_train_dry_run_no_writes_no_trainer_env(tmp_path: Path, monkeypatch: pyt
     assert "--ckpt_path" not in command_section
 
 
+def test_train_dry_run_allows_existing_non_empty_run_dir(tmp_path: Path, capsys: Any) -> None:
+    dataset, audio_dir = _make_train_dataset(tmp_path)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "run_config.json").write_text("{}", encoding="utf-8")
+
+    rc = tp.main(
+        _train_args(
+            dataset,
+            audio_dir,
+            run_dir,
+            "--piper-python",
+            str(tmp_path / "missing_python"),
+            "--dry-run",
+        )
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "DRY RUN" in out
+    assert "ничего не записано" in out
+    assert (run_dir / "run_config.json").read_text(encoding="utf-8") == "{}"
+    assert not (run_dir / "run.log").exists()
+
+
 def test_train_real_mode_missing_piper_python_error_no_run_dir(tmp_path: Path, capsys: Any) -> None:
-    dataset = _make_train_dataset(tmp_path)
+    dataset, audio_dir = _make_train_dataset(tmp_path)
     runs_base = tmp_path / "runs"
     warmstart = tmp_path / "medium.ckpt"
     warmstart.write_bytes(b"fake-ckpt")
     rc = tp.main(
         _train_args(
             dataset,
+            audio_dir,
             runs_base,
             "--run-id",
             "smoke",
@@ -714,12 +772,13 @@ def test_train_real_mode_missing_piper_python_error_no_run_dir(tmp_path: Path, c
 
 
 def test_train_requires_dataset_even_in_dry_run(tmp_path: Path, capsys: Any) -> None:
-    dataset = _make_train_dataset(tmp_path)
+    dataset, audio_dir = _make_train_dataset(tmp_path)
     (dataset / "metadata_val.csv").unlink()
     runs_base = tmp_path / "runs"
     rc = tp.main(
         _train_args(
             dataset,
+            audio_dir,
             runs_base,
             "--piper-python",
             str(tmp_path / "missing_python"),
@@ -745,7 +804,7 @@ def test_train_requires_dataset_even_in_dry_run(tmp_path: Path, capsys: Any) -> 
 
 
 def test_train_real_mode_writes_run_config_and_completes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    dataset = _make_train_dataset(tmp_path)
+    dataset, audio_dir = _make_train_dataset(tmp_path)
     runs_base = tmp_path / "runs"
     fake_python = tmp_path / "fake_python"
     warmstart = tmp_path / "medium.ckpt"
@@ -768,6 +827,7 @@ def test_train_real_mode_writes_run_config_and_completes(tmp_path: Path, monkeyp
     rc = tp.main(
         _train_args(
             dataset,
+            audio_dir,
             runs_base,
             "--run-id",
             "smoke",
@@ -804,7 +864,7 @@ def test_train_real_mode_writes_run_config_and_completes(tmp_path: Path, monkeyp
     cmd = call["cmd"]
     assert cmd[:4] == [str(fake_python.resolve()), "-m", "piper_tts.train", "fit"]
     assert cmd[cmd.index("--data.csv_path") + 1] == str(dataset / "metadata_train.csv")
-    assert cmd[cmd.index("--data.audio_dir") + 1] == str(dataset / "wavs")
+    assert cmd[cmd.index("--data.audio_dir") + 1] == str(audio_dir)
     assert cmd[cmd.index("--model.warmstart_ckpt") + 1] == str(warmstart.resolve())
     assert cmd[cmd.index("--trainer.max_epochs") + 1] == "2"
     assert cmd[cmd.index("--data.batch_size") + 1] == "8"
@@ -813,13 +873,14 @@ def test_train_real_mode_writes_run_config_and_completes(tmp_path: Path, monkeyp
 
 
 def test_train_failure_exit_code_propagates_and_records_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    dataset = _make_train_dataset(tmp_path)
+    dataset, audio_dir = _make_train_dataset(tmp_path)
     runs_base = tmp_path / "runs"
     monkeypatch.setattr(tp, "check_trainer_python", lambda *a, **k: None)
     monkeypatch.setattr(tp, "run_logged", lambda *a, **k: 7)
     rc = tp.main(
         _train_args(
             dataset,
+            audio_dir,
             runs_base,
             "--run-id",
             "fail",
@@ -862,7 +923,7 @@ def test_find_latest_checkpoint_prefers_newest_and_last_on_tie(tmp_path: Path) -
 def test_train_resume_uses_latest_checkpoint_without_warmstart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
 ) -> None:
-    dataset = _make_train_dataset(tmp_path)
+    dataset, audio_dir = _make_train_dataset(tmp_path)
     runs_base = tmp_path / "runs"
     run_dir = runs_base
     old_ckpt = run_dir / "lightning_logs" / "version_0" / "checkpoints" / "epoch=1-val_mel=2.0.ckpt"
@@ -885,6 +946,7 @@ def test_train_resume_uses_latest_checkpoint_without_warmstart(
     rc = tp.main(
         _train_args(
             dataset,
+            audio_dir,
             runs_base,
             "--piper-python",
             str(tmp_path / "fake_python"),
@@ -910,6 +972,7 @@ def test_train_resume_uses_latest_checkpoint_without_warmstart(
     rc = tp.main(
         _train_args(
             dataset,
+            audio_dir,
             runs_base,
             "--piper-python",
             str(tmp_path / "fake_python"),
@@ -925,6 +988,7 @@ def test_train_resume_uses_latest_checkpoint_without_warmstart(
     rc = tp.main(
         _train_args(
             dataset,
+            audio_dir,
             empty_run,
             "--piper-python",
             str(tmp_path / "fake_python"),
@@ -937,7 +1001,7 @@ def test_train_resume_uses_latest_checkpoint_without_warmstart(
 
 
 def test_train_refuses_existing_run_unless_force(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
-    dataset = _make_train_dataset(tmp_path)
+    dataset, audio_dir = _make_train_dataset(tmp_path)
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     (run_dir / "run_config.json").write_text("{}", encoding="utf-8")
@@ -945,6 +1009,7 @@ def test_train_refuses_existing_run_unless_force(tmp_path: Path, monkeypatch: py
     rc = tp.main(
         _train_args(
             dataset,
+            audio_dir,
             run_dir,
             "--piper-python",
             str(tmp_path / "missing_python"),
@@ -967,6 +1032,7 @@ def test_train_refuses_existing_run_unless_force(tmp_path: Path, monkeypatch: py
     rc = tp.main(
         _train_args(
             dataset,
+            audio_dir,
             run_dir,
             "--piper-python",
             str(tmp_path / "fake_python"),
@@ -981,7 +1047,7 @@ def test_train_refuses_existing_run_unless_force(tmp_path: Path, monkeypatch: py
 
 
 def test_train_export_onnx_runs_export_and_copies_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    dataset = _make_train_dataset(tmp_path)
+    dataset, audio_dir = _make_train_dataset(tmp_path)
     runs_base = tmp_path / "runs"
     run_dir = runs_base / "smoke"
     fake_python = tmp_path / "fake_python"
@@ -1012,6 +1078,7 @@ def test_train_export_onnx_runs_export_and_copies_config(tmp_path: Path, monkeyp
     rc = tp.main(
         _train_args(
             dataset,
+            audio_dir,
             runs_base,
             "--run-id",
             "smoke",

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,15 +16,16 @@ def _parse(*argv: str):
     return ts.build_parser().parse_args(list(argv))
 
 
-def test_default_layout_matches_v1_finetune() -> None:
+def test_default_layout_matches_canonical_omni_view() -> None:
     manifests, shards_root = ts.resolve_layout(_parse("--split", "train"))
-    base = (ts.ROOT / "data" / "finetune").resolve()
+    base = (ts.ROOT / "data" / "omni").resolve()
     assert manifests == {
         "train": base / "manifest_train.jsonl",
         "dev": base / "manifest_dev.jsonl",
     }
     assert shards_root == base / "shards"
     assert shards_root / "dev" == base / "shards" / "dev"
+    assert Path(_parse("--split", "train").dataset_dir) == ts.DEFAULT_DATASET_DIR
 
 
 def test_dataset_dir_moves_manifests_and_shards(tmp_path: Path) -> None:
@@ -97,6 +100,58 @@ def test_nearest_existing_uses_existing_ancestor(tmp_path: Path) -> None:
     assert ts.nearest_existing(nested) == tmp_path
     nested.mkdir(parents=True)
     assert ts.nearest_existing(nested) == nested
+
+
+def _make_stale_fixture(tmp_path: Path) -> tuple[Path, Path]:
+    dataset = tmp_path / "omni"
+    dataset.mkdir(exist_ok=True)
+    canonical = tmp_path / "canonical_manifest.jsonl"
+    canonical.write_text('{"clip_id": "a"}\n', encoding="utf-8")
+    report = {
+        "source": {
+            "canonical_manifest": str(canonical),
+            "canonical_manifest_sha256": hashlib.sha256(canonical.read_bytes()).hexdigest(),
+        }
+    }
+    (dataset / "report.json").write_text(json.dumps(report), encoding="utf-8")
+    return dataset, canonical
+
+
+def test_stale_shards_warning_missing_report_match_and_mismatch(tmp_path: Path) -> None:
+    dataset = tmp_path / "omni"
+    dataset.mkdir()
+    assert ts.stale_shards_warning(dataset) is None  # no report.json -> no guard
+
+    dataset, canonical = _make_stale_fixture(tmp_path)
+    assert ts.stale_shards_warning(dataset) is None  # sha matches
+
+    canonical.write_text('{"clip_id": "b"}\n', encoding="utf-8")
+    warning = ts.stale_shards_warning(dataset)
+    assert warning is not None
+    assert "STALE SHARDS" in warning
+    assert "tokenize_shards --split all --force" in warning
+    assert "vendor/OmniVoice/.venv/Scripts/python.exe" in warning
+
+
+def test_main_prints_stale_shards_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dataset, canonical = _make_stale_fixture(tmp_path)
+    canonical.write_text('{"clip_id": "changed"}\n', encoding="utf-8")
+    calls: list[str] = []
+    monkeypatch.setattr(ts, "discover_tokenizer", lambda override: tmp_path)
+    monkeypatch.setattr(ts, "tokenize_split", lambda split, *a, **k: calls.append(split))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["tokenize_shards.py", "--split", "train", "--dataset-dir", str(dataset), "--tokenizer-path", str(tmp_path)],
+    )
+    ts.main()
+    err = capsys.readouterr().err
+    assert "WARNING" in err
+    assert "STALE SHARDS" in err
+    assert "tokenize_shards --split all --force" in err
+    assert calls == ["train"]
 
 
 def test_calibration_manifest_inside_created_calib_dir(tmp_path: Path) -> None:

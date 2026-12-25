@@ -1,11 +1,12 @@
 r"""Tokenize the finetune manifests into WebDataset shards; run with the vendor venv, NOT the project .venv.
 
 Usage: vendor\OmniVoice\.venv\Scripts\python.exe mita\data\tokenize_shards.py --calibrate | --split train|dev|all
-       [--dataset-dir data/finetune] [--manifest-dir DIR] [--shards-dir DIR]
+       [--dataset-dir data/omni] [--manifest-dir DIR] [--shards-dir DIR]
        [--calib-dir DIR] [--log-dir DIR] [--tokenizer-path DIR] [--force]
 """
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -20,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_DATASET_DIR = ROOT / "data" / "finetune"
+DEFAULT_DATASET_DIR = ROOT / "data" / "omni"
 CALIB_DIR = ROOT / "tmp" / "shards_calib"
 LOG_DIR = ROOT / "logs"
 CALIB_ROWS = 20
@@ -41,6 +42,9 @@ UPSTREAM_ARGS = [
 # webdataset's gopen parses a Windows drive letter as a URL scheme and rejects "C:\..." paths;
 # GOPEN_REWRITE maps them to file:/// URLs (needed for the write-side subprocess AND read-side training).
 GOPEN_REWRITE = r"([A-Za-z]):\\=file:///\1:/"
+RETOKENIZE_COMMAND = (
+    "vendor/OmniVoice/.venv/Scripts/python.exe -m mita.data.tokenize_shards --split all --force"
+)
 
 
 def die(msg: str) -> None:
@@ -146,6 +150,63 @@ def preflight(rows: list[dict], split: str, tokenizer_dir: Path, shards_root: Pa
             print(f"  preflight FAIL: {e}", file=sys.stderr)
         die(f"preflight failed for {split}: {len(errs)} error(s)")
     print(f"  preflight OK: {len(rows)} rows, tokenizer {tokenizer_dir}, free disk {free_gb:.1f} GB")
+
+
+# ---------------------------------------------------------------------------
+# Stale-shards guard (canonical manifest drift vs recorded shard report)
+# ---------------------------------------------------------------------------
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def stale_shards_warning(dataset_dir: Path) -> str | None:
+    """Return a loud warning if the canonical manifest changed since shards were built.
+
+    Compares the canonical manifest sha256 against ``dataset_dir/report.json``
+    ``source.canonical_manifest_sha256``. Returns ``None`` when the report does
+    not exist, lacks those fields, or matches.
+    """
+    report_path = dataset_dir / "report.json"
+    if not report_path.is_file():
+        return None
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(report, dict):
+        return None
+    source = report.get("source")
+    if not isinstance(source, dict):
+        return None
+    expected = source.get("canonical_manifest_sha256")
+    canonical_rel = source.get("canonical_manifest")
+    if not isinstance(expected, str) or not isinstance(canonical_rel, str):
+        return None
+    canonical_path = Path(canonical_rel)
+    if not canonical_path.is_absolute():
+        canonical_path = ROOT / canonical_path
+    if not canonical_path.is_file():
+        return (
+            f"stale-shards check: canonical manifest not found ({canonical_path}); "
+            "cannot confirm shards match the canonical dataset. "
+            f"Re-tokenize: {RETOKENIZE_COMMAND}"
+        )
+    try:
+        actual = sha256_file(canonical_path)
+    except OSError as exc:
+        return f"stale-shards check: cannot hash canonical manifest {canonical_path}: {exc}"
+    if actual == expected:
+        return None
+    return (
+        f"STALE SHARDS: canonical manifest {canonical_path} sha256={actual} differs from "
+        f"{report_path} source.canonical_manifest_sha256={expected}; shards in {dataset_dir} "
+        f"may be stale. Re-tokenize: {RETOKENIZE_COMMAND}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -482,7 +543,7 @@ def build_parser() -> argparse.ArgumentParser:
                       help=f"tokenize {CALIB_ROWS} train rows -> --calib-dir + processor calibration")
     mode.add_argument("--split", choices=["train", "dev", "all"])
     ap.add_argument("--dataset-dir", default=str(DEFAULT_DATASET_DIR),
-                    help="dataset dir with manifest_{train,dev}.jsonl and shards/ (default: data/finetune)")
+                    help="dataset dir with manifest_{train,dev}.jsonl and shards/ (default: data/omni)")
     ap.add_argument("--manifest-dir", default=None,
                     help="override dir holding manifest_train.jsonl / manifest_dev.jsonl")
     ap.add_argument("--shards-dir", default=None,
@@ -495,7 +556,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def resolve_layout(args: argparse.Namespace) -> tuple[dict[str, Path], Path]:
-    """Manifest files by split and shard root; defaults reproduce the v1 data/finetune layout."""
+    """Manifest files by split and shard root; defaults target the canonical OmniVoice view data/omni."""
     dataset_dir = Path(args.dataset_dir).expanduser().resolve()
     manifest_dir = (Path(args.manifest_dir).expanduser().resolve()
                     if args.manifest_dir else dataset_dir)
@@ -527,6 +588,10 @@ def main() -> None:
     tokenizer_dir = discover_tokenizer(args.tokenizer_path)
     print(f"tokenizer: {tokenizer_dir}")
     print(f"manifests: {manifests['train'].parent}  shards: {shards_root}")
+
+    warning = stale_shards_warning(Path(args.dataset_dir).expanduser().resolve())
+    if warning:
+        print(f"WARNING: {warning}", file=sys.stderr)
 
     if args.calibrate:
         rows = read_manifest(manifests["train"])[:CALIB_ROWS]
