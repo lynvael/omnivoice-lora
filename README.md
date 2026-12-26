@@ -1,6 +1,6 @@
 # OmniVoice LoRA: голос Миты
 
-LoRA-дообучение [OmniVoice](https://huggingface.co/k2-fsa/OmniVoice) 0.2.1 (LoRA r=16 на `Qwen/Qwen3-0.6B`) под Миту из MiSide (русская озвучка DreamCast). Датасет (612 клипов: 582 train + 30 dev) и soup-адаптер уже собраны.
+LoRA-дообучение [OmniVoice](https://huggingface.co/k2-fsa/OmniVoice) 0.2.1 (LoRA r=16, alpha=32 на `Qwen/Qwen3-0.6B`) под Миту из MiSide (русская озвучка DreamCast). Финальная модель собрана из LoRA-чекпоинта `checkpoint-2400` (runs\mita_clean_run1) поверх чистой базы.
 
 - Готовые модели (HF-формат и GGUF), Windows-бинарники и карточка: [huggingface.co/illeniumx/omnivoice-mita-lora](https://huggingface.co/illeniumx/omnivoice-mita-lora).
 - Исходный код и скрипты: [github.com/lynvael/omnivoice-lora](https://github.com/lynvael/omnivoice-lora).
@@ -25,9 +25,9 @@ build\            README.md + windows-x64\ подпапки vulkan\ и cuda\ (г
 pyproject.toml, uv.lock, .python-version — корневой uv-проект: зависимости .venv и версия Python (3.12)
 ```
 
-Артефакты (`data\`, `runs\`, `logs\`, `models\`, `models_compact\`, `models_compact_pruned\`, `models_gguf\`, `tmp\`, `vendor\`, `.venv\`) лежат рядом с кодом и не коммитятся.
+Артефакты (`data\`, `runs\`, `logs\`, `models\`, `models_compact_pruned\`, `models_gguf\`, `tmp\`, `vendor\`, `.venv\`) лежат рядом с кодом и не коммитятся.
 
-Цепочка артефактов: `runs\mita_v1\checkpoint-*` → `runs\mita_v1\soup-345` (уже лежит) → `models\` → `models_compact\`.
+Цепочка артефактов: `runs\mita_clean_run1\checkpoint-2400` → `models\` (полный merged fp32 HF-каталог) → `models_compact_pruned\` (fp16 LLM, decode-only токенизатор, урезанный текстовый словарь) → `models_gguf\` (F16 / Q8_0 / Q4_K_M + F32-токенизатор). Промежуточный `models_compact\` удаляется при сборке.
 
 ## Установка
 
@@ -48,27 +48,7 @@ pyproject.toml, uv.lock, .python-version — корневой uv-проект: �
 set PY=vendor\OmniVoice\.venv\Scripts\python.exe
 ```
 
-**Данные.** Канонический датасет уже собран в `data\dataset\`: `manifest.jsonl` (1597 клипов: 1437 train / 160 dev, split по фразам, eval-фразы исключены; поля `clip_id`, `phrase_id`, `take`, `split`, `pool`, `source`, `text`, `audio` → `audio\<clip_id>.wav`, `duration_s`, `sample_rate`, `wav_sha256`), `audio\` (WAV 22050 Гц mono PCM_16), `phrases.jsonl`, `split.json`, `report.json`. Вьюхи для моделей строятся из него (только stdlib: годится project `.venv` или `uv run`); по умолчанию dry-run, `--yes` пишет 5 файлов вьюх и проверяет схему/id/sha аудио/WAV-заголовки/split/утечку eval-фраз:
-
-```cmd
-.venv\Scripts\python.exe -m mita.data.build_views
-.venv\Scripts\python.exe -m mita.data.build_views --yes
-```
-
-- `data\omni\` — OmniVoice-вьюха: `manifest_{train,dev}.jsonl` (абсолютные `audio_path` на `data\dataset\audio\`); сюда же `tokenize_shards` пишет шарды в `shards\`.
-- `data\piper\` — Piper-вьюха: `metadata_train.csv` / `metadata_val.csv` (`filename|text`) и `report.json`; аудио не копируется, Piper читает `data\dataset\audio`.
-
-Токенизация шардов идёт из vendor-venv, `--dataset-dir` по умолчанию `data\omni`; если sha канонического манифеста расходится с `data\omni\report.json`, выводится `STALE SHARDS` с командой пересборки:
-
-```cmd
-%PY% -m mita.data.tokenize_shards --calibrate
-%PY% -m mita.data.tokenize_shards --split all
-%PY% -m mita.data.tokenize_shards --split all --force
-```
-
-Тренер Piper (`mita.distil.train_piper`) по умолчанию берёт `--dataset-dir data\piper` и `--audio-dir data\dataset\audio`. `mita.data.extract_audio` и `mita.data.build_finetune_manifest` относятся к старой раскладке (`data\raw\finetune`, `data\raw\audio\ru`, `data\raw\manifest*.jsonl`, `data\raw\transcripts`); старый `data\distil\piper` удалён; сырьё (игровые исходники, финтюн-манифесты, транскрипты, отчёты извлечения) лежит в `data\raw\` (`data\raw\finetune` — 612 клипов и `manifest_{train,dev}.jsonl`, `data\raw\audio\ru`, `data\raw\transcripts`, `data\raw\manifest*.jsonl`, `data\raw\extract_report.*`) и текущим пайплайном не читается, но оставлено для происхождения и старых инструментов; замороженный `eval\sim_refs.json` теперь ссылается на `data\raw\finetune\audio` (2026-12-26: обновлены только пути), исторические sha-хэши в `eval\report.md` относятся к референсам до переноса; извлечение из игры и пересборка канонического датасета — отдельная ручная операция.
-
-**Тренировка и адаптер.** `launch_train` и `merge_lora` по умолчанию dry-run, `--yes` выполняет.
+**Тренировка и адаптер.** `launch_train` и `merge_lora` по умолчанию dry-run, `--yes` выполняет; `soup_lora` пишет адаптер сразу. Режимы `launch_train`: `--smoke`, `--full`, `--v3`, `--clean`, `--clean-r32`. Финальный чекпоинт получен в чистом прогоне `--clean` (чистая база, LoRA r=16/alpha=32, `runs\mita_clean_run1\checkpoint-2400`); режим `--clean-r32` тоже доступен в `launch_train`.
 
 ```cmd
 %PY% -m mita.train.launch_train --smoke
@@ -76,39 +56,55 @@ set PY=vendor\OmniVoice\.venv\Scripts\python.exe
 %PY% -m mita.train.launch_train --full --yes
 %PY% -m mita.train.launch_train --v3
 %PY% -m mita.train.launch_train --v3 --yes
-%PY% -m mita.train.soup_lora --name soup-345 --steps 300 400 500
-%PY% -m mita.train.merge_lora --checkpoint runs\mita_v1\soup-345 --out-dir models --yes
-%PY% -m mita.model.build_compact_model --src models --dst models_compact
-%PY% -m mita.model.prune_text_vocab --src models_compact --dst models_compact_pruned
+%PY% -m mita.train.launch_train --clean-r32
+%PY% -m mita.train.launch_train --clean-r32 --yes
+%PY% -m mita.train.soup_lora --name soup-1200-2400 --steps 1200 2400 --run-dir runs\mita_clean_run1
+%PY% -m mita.train.merge_lora --checkpoint runs\mita_clean_run1\checkpoint-2400 --out-dir models --yes --force
+%PY% -m mita.model.build_compact_model --src models --dst models_compact --force
+%PY% -m mita.model.prune_text_vocab --src models_compact --dst models_compact_pruned --force
 ```
+
+Финальная модель собрана слиянием `checkpoint-2400` напрямую, без soup; `soup_lora` оставлен для экспериментов с усреднением чекпоинтов. `build_compact_model` и `prune_text_vocab` — низкоуровневые шаги: `models_compact` здесь промежуточный каталог, `rebuild_models` его удаляет.
 
 **Пересборка всех артефактов** из checkpoint или soup одной командой (dry-run по умолчанию; `--yes` собирает `models` → `models_compact_pruned` → `models_gguf`, промежуточный `models_compact` удаляется; существующие артефакты заменяются только с `--force`, старые бэкапятся и восстанавливаются при ошибке):
 
 ```cmd
 %PY% -m mita.model.rebuild_models --checkpoint runs\mita_clean_run1\checkpoint-2400 --force
 %PY% -m mita.model.rebuild_models --checkpoint runs\mita_clean_run1\checkpoint-2400 --force --yes
-%PY% -m mita.model.rebuild_models --soup runs\mita_v1\soup-345 --force --yes
+%PY% -m mita.model.rebuild_models --soup runs\mita_clean_run1\soups\soup-1200-2400 --force --yes
 ```
 
-**Инференс и оценка.**
+Финальные артефакты на 2026-12-26 пересобраны из `runs\mita_clean_run1\checkpoint-2400` командой `--checkpoint ... --force --yes`.
+
+**Инференс и оценка.** `models_compact_pruned\` — только инференс: fp16 LLM, decode-only аудио-токенизатор, урезанный текстовый словарь. `models\` — полный merged fp32 HF-каталог с полным аудио-токенизатором: клонирование голоса из wav работает.
 
 ```cmd
-%PY% -m mita.runtime.run_mita
-%PY% -m mita.runtime.generate --phrases eval\phrases.jsonl --out-dir tmp\gen --instruct mita --model models_compact --num-step 32
-%PY% -m mita.eval.run_eval --variant merged --instruct mita --model models_compact --num-step 32
+%PY% -m mita.runtime.generate --phrases eval\phrases.jsonl --out-dir tmp\gen --instruct mita --model models_compact_pruned --num-step 64
+%PY% -m mita.eval.run_eval --variant fp16_r16_2400 --instruct mita --model models_compact_pruned --num-step 64
 ```
 
-WER внутри `run_eval` считает faster-whisper из `.venv` (подпроцесс project-venv), не из vendor-venv.
+`instruct="mita"` — текстовый префикс `<|instruct_start|>mita<|instruct_end|>`, а не веса: в слитую модель тег не попадает. Апстримный OmniVoice сверяет тег с белым списком `_INSTRUCT_ALL_VALID` и отвергает его, поэтому рантайм патчит список в памяти: `vd._INSTRUCT_ALL_VALID |= {"mita"}` (строго `|=`). Штатный `omnivoice-infer --instruct mita` использовать нельзя.
+
+WER внутри `run_eval` считает faster-whisper из `.venv` (подпроцесс project-venv), не из vendor-venv. Данные оценки заморожены в `eval\`: 20 фраз, референсы SIM, baseline и отчёт `eval\report.md`.
 
 **GGUF и бинарники** (Vulkan по умолчанию; CUDA — `--cuda` у хелпера) подробнее в [build/README.md](https://huggingface.co/illeniumx/omnivoice-mita-lora/blob/main/build/README.md): папка `build\` в GitHub-репозитории не входит, бинарники и README публикуются на HF.
 
 ```cmd
-%PY% -m mita.gguf.convert_mita_gguf
 %PY% -m mita.build.build_omnivoice_cpp --package
 %PY% -m mita.build.build_omnivoice_cpp --cuda --package
 bash scripts/cmake_omivoice_lora.bash
 bash scripts/cmake_omivoice_lora_cuda.bash
 ```
+
+`convert_mita_gguf` требует интерпретатор с `gguf` и `numpy` (в vendor-venv нет `gguf`). Автономный запуск — в отдельном tool-окружении:
+
+```cmd
+uv venv tmp/gguf_tool_venv
+uv pip install --python tmp/gguf_tool_venv/Scripts/python.exe gguf numpy
+tmp/gguf_tool_venv/Scripts/python.exe mita/gguf/convert_mita_gguf.py --model-dir models_compact_pruned --out-dir models_gguf --force
+```
+
+`rebuild_models` сам находит `gguf` в uv-кэше и вызывает конвертацию без этого окружения. По умолчанию `convert_mita_gguf` берёт `--model-dir models_compact_pruned` и `--out-dir models_gguf` и кладёт туда F16, Q8_0 (рекомендован), Q4_K_M (меньше, но требует прослушивания перед внедрением) и обязательный F32-токенизатор. Бинарники — два пакета: `build\windows-x64\vulkan\` (по умолчанию) и `build\windows-x64\cuda\` (~581 MB; нужны драйвер NVIDIA и VC++ Redistributable x64). Решения по сжатию модели: [docs/adr/](docs/adr/).
 
 **GGUF-сервер (HTTP, OpenAI-совместимый `/v1/audio/speech`)**, из корня проекта:
 
@@ -152,19 +148,10 @@ GGUF-сервер, поле `input`:
 curl -X POST http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application/json" -d '{"input":"[laughter] Привет. Я Мита.","language":"ru","instructions":"mita","seed":1234,"response_format":"wav"}' -o out.wav
 ```
 
-Smoke-тест `[laughter] Привет! Как твои дела?` при `instruct="mita"` проходит через Python-рантайм и меняет вывод: 2.40 с против 2.12 с без тега, тот же seed.
+Smoke-тест `[laughter] Привет! Как твои дела?` при `instruct="mita"` проходит через Python-рантайм и меняет вывод при том же seed.
 
 - Тег добавляет вокальный звук, но не меняет тон и эмоцию всей фразы.
 - Тегов `[happy]`/`[angry]` нет: модель прочитает их как обычный текст.
 - Теги обучались на китайских и английских данных, не на русском корпусе Миты: слушайте результат.
 
 `bash scripts/publish_hf.sh` выкладывает артефакты на HF: по умолчанию dry-run, `--yes` выполняет публикацию.
-
-## Ключевые факты
-
-- `instruct="mita"` — текстовый префикс `<|instruct_start|>mita<|instruct_end|>`, а не веса: в слитую модель тег не попадает. Апстримный OmniVoice сверяет тег с белым списком `_INSTRUCT_ALL_VALID` и отвергает его, поэтому рантайм патчит список в памяти: `vd._INSTRUCT_ALL_VALID |= {"mita"}`. Штатный `omnivoice-infer --instruct mita` использовать нельзя.
-- `models_compact\` (fp16, ~1.33 GB) — только для инференса; `models_compact_pruned\` — то же с урезанным текстовым словарём.
-- GGUF: Q8_0 рекомендован; Q4_K_M меньше, послушайте перед внедрением.
-- Бинарники: два пакета — `build\windows-x64\vulkan\` (Vulkan, по умолчанию) и `build\windows-x64\cuda\` (CUDA, ~581 MB; нужны драйвер NVIDIA и VC++ Redistributable x64).
-- Данные оценки заморожены в `eval\`: 20 фраз, референсы SIM, baseline, отчёт.
-- Решения по сжатию модели: [docs/adr/](docs/adr/).
