@@ -408,5 +408,7 @@ subcommands dry-run default, `--yes` to write), plus standalone `publish_hf.sh` 
 - **Legacy `run_mita`:** broken (points at the deleted `models_compact` dir); use
   `mita.runtime.run_mita_bf16` or the OpenAI-compatible server instead.
 - **work-ai CPU reference:** historical only; current eval code requires a CUDA host.
-- **God-file splits:** `mita/eval/extended.py` and similar splits remain a separate ADR/plan.
+- **God-file splits:** accepted as a separate decision in
+  `docs/adr/0004-god-file-splits.md`; slices 0–1 are authorized initially and later slices are
+  evidence-driven after reassessment.
 - **Configs reorganization:** still separate from this migration.

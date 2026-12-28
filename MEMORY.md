@@ -26,6 +26,7 @@
 - Named bash wrappers for routine tasks only pick the right venv interpreter and forward arguments; Python CLIs own defaults and safety (dry-run by default where applicable).
 
 ## Decisions
+- Oversized workflow modules are split incrementally by feature boundary behind the original facade/CLI; 1,000 lines is a soft review trigger, not a hard limit; Piper-related splits stay deferred and later slices are evidence-driven.
 - Clean base is the upstream OmniVoice snapshot; warm-start models were deleted and must not be used.
 - Canonical dataset is the single clean source (1597 clips: 397 real Mita + 1200 teacher; aliases excluded). OMNI and Piper views are derived and rebuilt from it; stale views are detected by manifest hash.
 - Final model is the r16/α32 LoRA from the r16-2400 checkpoint (user decision: r16-2400 preferred over r32).
