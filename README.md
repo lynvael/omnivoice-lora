@@ -88,6 +88,8 @@ set PY=vendor\OmniVoice\.venv\Scripts\python.exe
 
 WER внутри `run_eval` считает faster-whisper из `.venv` (подпроцесс project-venv), не из vendor-venv. Данные оценки заморожены в `eval\`: 20 фраз, референсы SIM, baseline и отчёт `eval\report.md`.
 
+Расширенная оценка V2 (`measure` / `compare`: CER, флаги WER, F0, speaker drift, NISQA, dev-профили; без UTMOS) — в [docs/eval-extended.md](docs/eval-extended.md).
+
 **GGUF и бинарники** (Vulkan по умолчанию; CUDA — `--cuda` у хелпера) подробнее в [build/README.md](https://huggingface.co/illeniumx/omnivoice-mita-lora/blob/main/build/README.md): папка `build\` в GitHub-репозитории не входит, бинарники и README публикуются на HF.
 
 ```cmd
