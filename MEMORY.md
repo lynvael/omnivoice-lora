@@ -1,45 +1,49 @@
 # MEMORY
 
-## Current state (2026-12-25)
-- **Goal:** Russian Mita (MiSide, DreamCast) voice clone on OmniVoice. Personal/private use only — never publish the voice, dataset or raw audio.
-- **Hard rules:** all model/training/build work is local by default; remote server `work-ai` (Linux, H200) may be used **only on explicit user request for a task** (never by default; touched 2026-12-26: user allowed work-ai for Pocket TTS pilot). Never read or commit `.env`/secrets. Do not touch frozen eval assets: `eval/phrases.jsonl`, `eval/sim_refs.json`, `eval/frozen.json`, `eval/results/`, `eval/audio/`, `data/raw/finetune/audio/` (`eval/sim_refs.json` had a user-approved path-only migration on 2026-12-26: old→new path prefix; its sha changed, so historical `eval/report.md` hashes correspond to pre-move refs). No `.cmd` scripts. Never install torch into project `.venv` (vendor venv only). Scratch files go under `C:\Temp` (or repo `tmp/` for runtime outputs).
-- **Stack:** Windows + MSYS2 bash; GPU RTX 3060 Ti 8 GB (driver 617.42); Python project `.venv` 3.12 (faster-whisper/eval, no torch); vendor venv `vendor/OmniVoice/.venv/Scripts/python.exe` (torch 2.8.0+cu128, safetensors 0.7.0, transformers 5.3.0, tokenizers 0.22.2, omnivoice).
-- **Clean base:** `k2-fsa/OmniVoice` snapshot `3fc979d1cd72492cd679c5ac2611e0d7ac047ba1`, `model.safetensors` sha256 `730839316de585f4c8298ec0e1712efc10fb19c6fa4e36eb741cb8d51ebcf6aa`. `models_warmstart` deleted; never use it.
-- **Clean data:** `speaker_raw == "Mita"` 397 real clips + 1200 teacher clips = 1597 clips; all 122 aliases excluded. Canonical dataset `data/dataset/` (2026-12-26): `manifest.jsonl` (1597 rows, `split` train/dev, `pool`/`source`, relative `audio/<clip_id>.wav`, `wav_sha256`), `audio/` 1597 WAVs, `phrases.jsonl`, `split.json`, `report.json`; manifest sha256 `0e5c7cfb5c9c0146ccd82f6fb71a1449b1a9e294a0242fe086aa74033250711b`. Derived views: `data/omni/` (manifests + re-tokenized shards train 1437 / dev 160, 10/4 shards, 126,064 tokens, audio_paths -> `data/dataset/audio/`) and `data/piper/` (`metadata_{train,val}.csv` byte-equal to legacy, `report.json`). Legacy `data/distil/piper/` and backup `tmp/pre_dataset_restructure/` deleted 2026-12-26 (user-approved). Raw now lives under `data/raw/` (2026-12-26 move; `data/` top level is only `dataset/`, `omni/`, `piper/`, `distil/`, `raw/`): `raw/audio/ru` (2669 ogg, all characters), `raw/transcripts`, `raw/finetune` (612 ogg, 397 real in canonical + 215 extra; `manifest_{train,dev}.jsonl` 582/30), `raw/manifest{,_mita,_stt}.jsonl`, `raw/extract_report.{json,md}`; raw manifest paths rewritten to `data/raw/...`. KEPT: not fully contained in canonical dataset, `eval/sim_refs.json` reads `data/raw/finetune/audio/`, and `mita/model/prune_text_vocab.py` + `mita/distil/{prepare_data,generate_phrases}.py` default to `data/raw/finetune/manifest_train.jsonl`.
-- **Clean runs:** `runs/mita_clean_run1` (r16/α32, 4800 steps, save 400) and `runs/mita_clean_r32_run1` (r32/α64, 2400 steps, save 400). Local adapter-form checkpoints are kept; do not hand-edit them.
+## Goal and rules
+- Goal: Russian Mita (MiSide, DreamCast) voice clone on OmniVoice. Personal/private use only: never publish the voice, dataset, or raw audio.
+- Model, training, and build work is local by default. Remote server `work-ai` (Linux, H200) may be used only on explicit user request for a specific task.
+- Never read or commit secrets.
+- Frozen evaluation assets and finetune audio are read-only; never modify them. One approved exception happened once: frozen sim refs were path-prefix migrated, so older eval report hashes map to pre-move refs.
+- No `.cmd` scripts.
+- Never install torch into the project venv; torch lives only in the vendor OmniVoice venv.
+- Models and datasets stay out of git.
+- Public HF model repo carries the model artifacts and the HF card; dataset repo is private.
+- No evaluation table is published; no dataset info in the public model card (user decision).
 
-## Latest eval (frozen 20 phrases, `num_step=64`)
-- Recipe: instruct `mita`, `num_step=64`, `guidance_scale=2.0`, `t_shift=0.1`, `seed=1234`, language `ru`; WER faster-whisper large-v3; SIM 60 refs. Report: `runs/eval_all_step64/report.md` / `summary.json`.
-- All 18 checkpoints: **WER 0.00%** (112 words, max phrase 0.00%, no flags).
-- Best overall/r32: `r32-lora-1200` — sim_best `0.679160`, centroid `0.733462`.
-- Best r16: `r16-lora-2400` — sim_best `0.675467`, centroid `0.729541` (used for previous final models).
+## Environment quirks
+- Windows + MSYS2 bash; GPU RTX 3060 Ti 8 GB.
+- Project venv is CPU-only (faster-whisper + eval, no torch); vendor venv has torch 2.8.0+cu128, transformers 5.3.0.
+- RUAccent runs in its own CPU-only env, pinned to HF revision with sha256 manifest, offline fail-closed worker.
+- RUAccent marks stress with `+` before the vowel; known homograph misses: `Закрытый замок` → `з+амок`, `Шёлковый атлас` → `+атлас`.
+- Standalone GGUF conversion needs an isolated env with `gguf` and `numpy`; vendor venv lacks `gguf`.
+- Runtime outputs go to repo `tmp/`.
 
-## Final deployment models (rebuilt 2026-12-26 from `runs/mita_clean_run1/checkpoint-2400`, r16/α32)
-- 2026-12-26 rebuild history: r32-2400 pool was rebuilt, then replaced by a `mita_clean_run1/checkpoint-3600` build, then final rebuild from `runs/mita_clean_run1/checkpoint-2400` (user decision: final checkpoint = r16_2400). Backups removed after success; only the r16-2400 pool is on disk/published.
-- Source adapter: sha256 `530fb3b5ab1b185bed06d8174a649b8b3f5741f680b06640f3d55618f3d1b4ec`, 107,596,368 B; `adapter_config.json` sha256 `65b7f3c79d41f2883bfd0ca5afb5664bd7a5e4989722eb35603af955b8a5287f` (r16/α32). Checkpoint config keeps remote `base_model_name_or_path` `/home/kiryuhin/.cache/.../snapshots/3fc979...`; never hand-edit checkpoints.
-- Build command (local, rc=0): `.venv/Scripts/python.exe -m mita.model.rebuild_models --checkpoint runs/mita_clean_run1/checkpoint-2400 --force --yes`; logs/report `runs/model_builds/checkpoint-2400-20261226T000119Z/` (run_id `20261226T000119Z-9440`, `rebuild_report.json` status ok, finished 2026-12-26T00:04:21+00:00). Intermediate `models_compact/` deleted; no `.rebuild_backup_*`, `.partial`, `.old` leftovers.
-- `models/` (full merged fp32): 12 files, 3,267,457,345 B; `model.safetensors` sha256 `b584c9ae40d46b37cba78ae833a821065664c258fb095beac1381b4846947790` (2,450,344,144 B); `audio_tokenizer/model.safetensors` sha256 `fe7c5e8785e0a05833e1bfc3e002ec7f55af21e306b2e7154a448c1f54ccfb0d`; `merge_meta.json` records r16/α32 + original remote adapter base path.
-- `models_compact_pruned/` (deployable fp16 + decode-only tokenizer, pruned vocab 151676→106438): 15 files, 1,232,480,279 B; `model.safetensors` sha256 `a7e3c70c10e52e3c323cf8c1201f3d89a2d315db21f75e19571292167a6addd7` (1,132,541,752 B); `tokenizer.json` sha256 `aec6a3581993b2ed80b5875fd7ce499ca91441cb2c70bb61a181c553ccce8f61`.
-- `models_gguf/` (exactly 4 files, 2,196,954,080 B): F16 `omnivoice-mita-base-F16.gguf` `95c23b31597b24344d23fb41c3a56e669df3832537244c979e1efcc9b07919ed` (1,135,968,224 B); Q8_0 `omnivoice-mita-base-Q8_0.gguf` `6b0bf99a281de8a16a3affcf035ee0369eeccaee2f3db8feca0741c2237d8ccb` (605,167,040 B); Q4_K_M `omnivoice-mita-base-Q4_K_M.gguf` `cb3333d9f9b61516ea7e289d35e4c93da22d9151663678d4881912026aa30e4d` (367,476,288 B); tokenizer-F32 `omnivoice-mita-tokenizer-F32.gguf` `efe36263e56a7a1db15165b3de2385e865db34ef14db8aa353dfe55412a2f5df` (88,342,528 B).
-- All hashes are byte-identical to the 2026-12-25 r16-2400 build that passed the `Chisa` artifact audit (smoke meta matched, `tmp/model_smoke_r16_2400/p01.wav`), so that audit applies to this pool; 2026-12-26 rebuild also passed its own 5/5 preflight/verify gates.
+## Decisions
+- Clean base is the upstream OmniVoice snapshot; warm-start models were deleted and must not be used.
+- Canonical dataset is the single clean source (1597 clips: 397 real Mita + 1200 teacher; aliases excluded). OMNI and Piper views are derived and rebuilt from it; stale views are detected by manifest hash.
+- Final model is the r16/α32 LoRA from the r16-2400 checkpoint (user decision: r16-2400 preferred over r32).
+- Full fp32 merged model supports voice cloning; compact fp16 build has pruned vocab and a decode-only tokenizer; GGUF build ships F16, Q8_0, Q4_K_M and an F32 tokenizer.
+- Checkpoints keep the remote base-model path from training. Never hand-edit checkpoints or adapters; the merge tool resolves the local snapshot by identity.
+- Rebuild tooling regenerates all artifacts from a checkpoint or soup, resolves the base locally only (no network/remote), is dry-run by default, and backs up/rolls back on failure.
+- GGUF binaries accept only pre-encoded RVQ references; a raw WAV reference fails with the decode-only tokenizer.
+- OpenAI-compatible TTS server runs bf16 on the full model, has no auth (local only), serializes generation with a lock; setting duration disables chunking and adds ~0.2 s of padding.
+- Legacy one-shot `run_mita` entrypoint is broken (points at deleted compact models); use the bf16 runtime.
 
-## Rebuild tooling and portability
-- `mita/model/rebuild_models.py` (new, tracked): rebuilds all artifacts from `--checkpoint DIR` **or** `--soup DIR`/`--lora-soup DIR` (mutually exclusive). Dry-run by default; `--yes` builds; `--force` replaces existing outputs with `.rebuild_backup_<run_id>` backup + rollback on failure/interrupt (`BaseException` handled, child killed). Deletes intermediate `models_compact`, verifies outputs and adapter SHA-256, writes `rebuild_report.json`.
-- Script resolves base locally only: local dir or HF cache `snapshot_download(..., local_files_only=True)`; default `k2-fsa/OmniVoice`. It auto-discovers local extracted `gguf 0.19.0` in uv cache (`C:\Users\illenium\AppData\Local\uv\cache\archive-v0\gzI49avdUQIvjj5u`, used via `PYTHONPATH` for GGUF step only) and `vendor/omnivoice.cpp/build/quantize.exe`; no network/remote.
-- `mita/train/merge_lora.py`: `base_refs_equivalent()` treats exact paths and same HF cache snapshot identity (`models--ns--repo/snapshots/<commit>`, any cache root/OS/case) as equivalent — lets clean checkpoints trained with remote `/home/kiryuhin/...` path merge against local snapshot `3fc979...` without editing checkpoints.
-- Tests: `tests/test_rebuild_models.py` 68 tests; full `.venv/Scripts/python.exe -m pytest -q` → 302 passed, 50 subtests (includes dataset views/tokenizer hardening); ruff check clean. Docs mention rebuild usage in `README.md`.
-- Dataset views tooling (2026-12-26): `mita/data/build_views.py` validates canonical manifest (`data/dataset`) and writes `data/omni/manifest_{train,dev}.jsonl` + `data/piper/metadata_{train,val}.csv` + `data/piper/report.json`; dry-run by default, `--yes` writes only those 5 files. `mita.distil.train_piper` defaults `--dataset-dir data/piper`, `--audio-dir data/dataset/audio`; `--dry-run` works even if `runs/distil_piper` exists. `mita.data.tokenize_shards` default `--dataset-dir data/omni`; warns `STALE SHARDS` when canonical manifest sha differs from `data/omni/report.json` `source.canonical_manifest_sha256`. `mita/distil/build_piper_dataset.py` is legacy (teacher_audio.jsonl absent).
+## Evaluation
+- Frozen eval: 20 phrases; instruct `mita`, num_step=64, guidance_scale=2.0, t_shift=0.1, seed=1234, language ru; WER via faster-whisper large-v3; SIM against 60 refs.
+- All 18 checkpoints scored WER 0.00%. Best sim: r32-1200 (sim_best 0.679, centroid 0.733); best r16: r16-2400 (sim_best 0.675, centroid 0.730).
+- Old release eval of the replaced r32-2400 pool is stale and invalid for current artifacts.
+- Fixed glitch-reproduction baseline: r16-2400, BF16, instruct `mita`, ru, num_step=64, guidance_scale=2.0, t_shift=0.1, seed=1234. Clone reference still pending owner decision.
 
-## Runtime entrypoints (2026-12-26)
-- `mita/runtime/run_mita_bf16.py` (committed 7d79b33): one-shot `-m mita.runtime.run_mita_bf16`, loads `models/` (fp32 on disk) with `dtype=torch.bfloat16`, verifies all LLM float params are bf16 via `verify_llm_bf16`, default out `tmp/mita_bf16.wav`; smoke 2.19 s, 105,164 B; reviewed PASS.
-- `mita/runtime/openai_server.py` + stdlib-only `mita/runtime/openai_protocol.py`: bf16 OpenAI-compatible TTS server, `-m mita.runtime.openai_server` (vendor venv; fastapi/uvicorn/soundfile already there), `--model models --host 127.0.0.1 --port 8080 --device cuda:0`; `POST /v1/audio/speech`, `GET /v1/models` (id `mita`), `GET /health`; no auth (local); OpenAI JSON errors (400 invalid_request_error / 502 server_error); response_format default mp3, supports mp3/wav/flac/opus/pcm, aac rejected; `instructions` default `mita`, stock style tags allowed, pre-validated via vendor `_resolve_instruct`; `num_step` default 64; `seed` optional 0..2**32−1; `duration` disables chunking and yields ~+0.2 s final audio (vendor pad 0.1/side); chunking disabled when duration set or chunk_duration≤0 (threshold 1e9); generation serialized by lock. Tests `tests/test_openai_server.py` 156; full pytest 458 passed, 50 subtests; ruff clean; real GPU smoke + re-smoke passed; Chisa PASS (round 2). `run_mita_bf16.py` left untouched (sha `d6b8f16f...`).
+## Data quality audit V1.0
+- Audit tool is dry-run by default, writes only new run directories; canonical data and eval stay read-only.
+- All thresholds are provisional until calibrated on listened samples.
+- Defect candidates are hypotheses; timbre change (F) is not auto-flagged.
+- Diagnostic ASR/F0/WavLM/codec suites and controlled inference comparisons are V1.1, not implemented yet.
+- Stress test cases are manual drafts, unverified until the owner confirms.
 
-## HF / publishing / git state (2026-12-26 deploy prep)
-- `scripts/publish_hf.sh` allowlist: `models/ → models/`, `models_compact_pruned/`, `models_gguf/`, `build/ → build/`, `docs/hf/README.md → README.md`. Dry-run rc=0. No `models_compact/`. Script default commit message is still "Upload OmniVoice Mita artifacts".
-- HF model repo `illeniumx/omnivoice-mita-lora` PUBLISHED 2026-12-26 from final r16-2400 artifacts: 5 allowlisted items uploaded via `python -m huggingface_hub.cli.hf upload ... --repo-type model --commit-message "retrain with more data"` (4 commits with that title: models, models_compact_pruned, models_gguf, README; build unchanged → no-op). HEAD `7b8371838ae0722a9c3e5488e3afcbb81ca06886`. Remote verified: `models/` 12 files 3,267,457,345 B; `models_compact_pruned/` 15 files 1,232,480,279 B; `models_gguf/` 4 files 2,196,954,080 B; README matches local `docs/hf/README.md` (10,660 B). Old `models_compact/` deleted earlier (commit `e6654b74`).
-- HF dataset repo `illeniumx/mita` (PRIVATE): all old `data/` deleted (commit `00a9c28b57846ba7bfe743aa1dec3734e3ecb25e`), then new `data/` re-uploaded via `scripts/publish_data_hf.sh --yes` (commit `eba3550a75c80f54724d62aa227fd2ac1633bfb8`; 4,949 local files, 312 MB, 11 commits). Private verified.
-- Docs updated 2026-12-26 (uncommitted): `README.md` — final model = r16/α32 `runs/mita_clean_run1/checkpoint-2400`, "## Ключевые факты" and dataset section removed, stale `models_compact`/`mita_v1`/`run_mita` refs removed, commands use `--force` where needed, standalone `convert_mita_gguf` requires isolated tool env with `gguf`+`numpy` (vendor venv lacks `gguf`), whitelist patch note, frozen eval line. `docs/hf/README.md` — dataset info removed, "## Оценка" section removed per user, layout = `models/` (full fp32, clone works) + `models_compact_pruned/` (fp16 decode-only) + `models_gguf/`, Python section covers both, clone note corrected (GGUF binaries accept only pre-encoded RVQ `--ref-rvq`; `--ref-wav` fails with decode-only tokenizer). `Chisa` review: PASS after 2 rounds.
-- Stale local eval: `runs/release_eval/` has partial eval of the replaced r32-2400 pool only (`full`, `compact_pruned`: WER 0.00%, sim_best 0.662285, centroid 0.719500, identical wavs; no GGUF runs). NOT valid for current r16-2400 artifacts; no evaluation table is published anymore.
-- Gotcha: `mita/runtime/run_mita.py` still hardcodes deleted `models_compact` (fails); README no longer documents it. Not fixed (out of scope).
-- `.gitignore`: `/models/`, `/models_compact_pruned/`, `/models_gguf/`, `/.rebuild_backup_*/`, `/models_warmstart/`, `/models_compact/` removed, plus data/runs/tmp/vendor/.venv/build/logs/.env ignored. Models are untracked and must stay out of git. Also `/build/` ignored in git.
-- Git: branch `master`, remote `git@github.com:lynvael/omnivoice-lora.git`; pushed 2026-12-26: `3105172` (docs README/HF card/MEMORY for r16-2400 release) and `7d79b33` (runtime scripts: `openai_server.py`, `openai_protocol.py`, `run_mita_bf16.py`, `tests/test_openai_server.py`; pytest 156 passed, ruff clean). Working tree clean.
+## Conventions
+- Writing tools (audit, rebuild, dataset views) are dry-run by default and require explicit confirmation to write.
+- Dataset views tool validates the canonical manifest and writes only the derived view files.
+- Verification: pytest from the project venv plus ruff.
