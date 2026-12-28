@@ -15,8 +15,13 @@ from pathlib import Path
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
-ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_RUN_DIR = ROOT / "runs" / "mita_v1"
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+
+ROOT = paths.repo_root()
+DEFAULT_RUN_DIR = paths.runs_root() / "train" / "mita_v1"
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # Windows reserved device names (con, nul, com1...): mkdir/open on them fail with OSError.
@@ -238,7 +243,7 @@ def main(argv=None) -> None:
     print(f"  relative drift to soup: {json.dumps(drift)}")
     print()
     print("next:")
-    py = _q(ROOT / "vendor" / "OmniVoice" / ".venv" / "Scripts" / "python.exe")
+    py = _q(paths.vendor_root() / "OmniVoice" / ".venv" / "Scripts" / "python.exe")
     out_q = _q(dest_r)
     print(
         f"  {py} "

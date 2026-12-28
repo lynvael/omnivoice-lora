@@ -33,7 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
     doctor = sub.add_parser("doctor", help="read-only inventory of local capabilities")
     doctor.add_argument("--config", default=None, metavar="FILE", help="TOML config override")
     doctor.add_argument("--manifest", default=None, metavar="FILE", help="manifest.jsonl path")
-    doctor.add_argument("--runs-dir", default=None, metavar="DIR", help="runs/data_quality directory")
+    doctor.add_argument("--runs-dir", default=None, metavar="DIR", help="artifacts/runs/data_quality directory")
     doctor.add_argument("--json", action="store_true", help="print machine-readable JSON")
 
     scan = sub.add_parser("scan", help="run core audit (dry-run unless --yes)")
@@ -44,7 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--reuse", default=None, metavar="RUN_ID", help="reuse compatible measurements from this run")
     scan.add_argument("--config", default=None, metavar="FILE", help="TOML config override")
     scan.add_argument("--manifest", default=None, metavar="FILE", help="manifest.jsonl path")
-    scan.add_argument("--runs-dir", default=None, metavar="DIR", help="runs/data_quality directory")
+    scan.add_argument("--runs-dir", default=None, metavar="DIR", help="artifacts/runs/data_quality directory")
 
     review = sub.add_parser("review", help="start local review HTTP server (read-only unless --yes)")
     review.add_argument("--run", dest="run_id", required=True, metavar="RUN_ID", help="run id under runs dir")
@@ -52,14 +52,14 @@ def build_parser() -> argparse.ArgumentParser:
     review.add_argument("--yes", action="store_true", help="allow writing decisions to the journal")
     review.add_argument("--read-only", action="store_true", help="explicit read-only mode (default)")
     review.add_argument("--config", default=None, metavar="FILE", help="TOML config override")
-    review.add_argument("--runs-dir", default=None, metavar="DIR", help="runs/data_quality directory")
+    review.add_argument("--runs-dir", default=None, metavar="DIR", help="artifacts/runs/data_quality directory")
 
     rep = sub.add_parser("report", help="rebuild report.md; --yes creates a new snapshot with decisions")
     rep.add_argument("--from", dest="source_run", required=True, metavar="RUN_ID", help="source run id")
     rep.add_argument("--yes", action="store_true", help="write a new snapshot run directory")
     rep.add_argument("--dry-run", action="store_true", help="explicit dry-run (default)")
     rep.add_argument("--config", default=None, metavar="FILE", help="TOML config override")
-    rep.add_argument("--runs-dir", default=None, metavar="DIR", help="runs/data_quality directory")
+    rep.add_argument("--runs-dir", default=None, metavar="DIR", help="artifacts/runs/data_quality directory")
 
     stress = sub.add_parser(
         "stress", help="stress cases, text-path probe and RUAccent comparison (dry-run unless --yes)"
@@ -72,7 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
     stress.add_argument("--yes", action="store_true", help="run workers and write artifacts")
     stress.add_argument("--dry-run", action="store_true", help="explicit dry-run (default)")
     stress.add_argument("--with-audio", action="store_true", help="render a minimal audio demo subset (GPU)")
-    stress.add_argument("--runs-dir", default=None, metavar="DIR", help="runs/data_quality directory")
+    stress.add_argument("--runs-dir", default=None, metavar="DIR", help="artifacts/runs/data_quality directory")
     stress.add_argument("--base-snapshot", default=None, metavar="DIR", help="local clean base snapshot path")
     stress.add_argument("--r32-adapter", default=None, metavar="DIR", help="r32 LoRA adapter dir")
 
@@ -84,7 +84,7 @@ def build_parser() -> argparse.ArgumentParser:
     inf.add_argument("--out", default=None, metavar="DIR", help="new standalone run directory")
     inf.add_argument("--yes", action="store_true", help="run the baseline and write artifacts")
     inf.add_argument("--dry-run", action="store_true", help="explicit dry-run (default)")
-    inf.add_argument("--runs-dir", default=None, metavar="DIR", help="runs/data_quality directory")
+    inf.add_argument("--runs-dir", default=None, metavar="DIR", help="artifacts/runs/data_quality directory")
 
     der = sub.add_parser(
         "derive", help="build a cleaned derived corpus view from an audit run (dry-run unless --yes)"
@@ -94,7 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
     der.add_argument("--run-id", default=None, metavar="ID", help="custom new derived run id (must not exist)")
     der.add_argument("--yes", action="store_true", help="write a new derived run directory")
     der.add_argument("--dry-run", action="store_true", help="explicit dry-run (default)")
-    der.add_argument("--runs-dir", default=None, metavar="DIR", help="runs/data_quality directory")
+    der.add_argument("--runs-dir", default=None, metavar="DIR", help="artifacts/runs/data_quality directory")
     der.add_argument("--config", default=None, metavar="FILE", help="TOML config override")
     return parser
 

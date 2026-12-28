@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Build per-model training views from the canonical dataset.
 
-Reads ``data/dataset/manifest.jsonl`` (canonical utterances + audio), validates
-it strictly, then writes:
+Reads ``artifacts/inputs/dataset/manifest.jsonl`` (canonical utterances + audio),
+validates it strictly, then writes:
 
-* ``data/omni/manifest_{train,dev}.jsonl`` — OmniVoice view with absolute POSIX
-  ``audio_path`` values pointing at ``data/dataset/audio/<clip_id>.wav``.
-* ``data/piper/metadata_{train,val}.csv`` — Piper ``filename|text`` view
-  (``val`` is the canonical ``dev`` split; audio stays in ``data/dataset/audio``).
-* ``data/piper/report.json`` — deterministic build/validation report.
+* ``artifacts/derived/omni/manifest_{train,dev}.jsonl`` — OmniVoice view with absolute POSIX
+  ``audio_path`` values pointing at ``artifacts/inputs/dataset/audio/<clip_id>.wav``.
+* ``artifacts/derived/piper/metadata_{train,val}.csv`` — Piper ``filename|text`` view
+  (``val`` is the canonical ``dev`` split; audio stays in ``artifacts/inputs/dataset/audio``).
+* ``artifacts/derived/piper/report.json`` — deterministic build/validation report.
 
 Dry-run by default (validates and prints the plan, writes nothing); pass
 ``--yes`` to write the view files. Only the known view files are replaced;
@@ -35,12 +35,17 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[2]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-DEFAULT_DATASET_DIR = "data/dataset"
-DEFAULT_OMNI_DIR = "data/omni"
-DEFAULT_PIPER_DIR = "data/piper"
-DEFAULT_EVAL = "eval/phrases.jsonl"
+from mita import paths  # noqa: E402
+
+ROOT = paths.repo_root()
+
+DEFAULT_DATASET_DIR = str(paths.inputs_root() / "dataset")
+DEFAULT_OMNI_DIR = str(paths.derived_root() / "omni")
+DEFAULT_PIPER_DIR = str(paths.derived_root() / "piper")
+DEFAULT_EVAL = str(paths.eval_root() / "phrases.jsonl")
 
 CANONICAL_FIELDS = (
     "clip_id",

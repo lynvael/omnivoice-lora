@@ -14,9 +14,11 @@ from typing import Any
 import numpy as np
 import pytest
 
+from mita import paths
 from mita.audit import __main__ as audit_main
 from mita.audit.cases import inference_v1
 from mita.audit.schema import DEFECT_CODES, VERDICTS, json_dumps_pretty
+from mita.audit.suites import common as suite_common
 from mita.audit.suites import inference as inference_suite
 from mita.audit.workers import omnivoice_tts
 
@@ -144,7 +146,18 @@ def fake_model_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         return Path(value)
 
     monkeypatch.setattr(inference_suite, "resolve_repo_path", fake_resolve)
+    monkeypatch.setattr(inference_suite.paths, "current_full_model_dir", lambda: root)
     return root
+
+
+def test_resolve_model_path_maps_models_token_to_current_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    current = tmp_path / "artifacts" / "models" / "build-x" / "models"
+    monkeypatch.setattr(paths, "current_full_model_dir", lambda: current)
+    assert suite_common.resolve_model_path("models") == current
+    custom = tmp_path / "custom_model"
+    assert suite_common.resolve_model_path(str(custom)) == custom.resolve()
 
 
 def _two_phrase_file(tmp_path: Path) -> Path:
@@ -160,6 +173,15 @@ def _two_phrase_file(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     return path
+
+
+def test_inference_plan_uses_current_full_model_dir(
+    tmp_path: Path, fake_model_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = inference_suite.build_inference_plan(runs_dir_override=tmp_path / "runs")
+    assert plan["baseline"]["model_path"] == "models"
+    assert plan["model_dir_exists"] is True
+    assert plan["model_dir"].endswith("fake_models")
 
 
 def test_inference_phrases_valid_and_cover_categories() -> None:

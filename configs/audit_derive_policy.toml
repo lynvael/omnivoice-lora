@@ -3,7 +3,7 @@
 # trailing "," -> "...", trailing ":" stays unchanged; only phrase end is touched.
 # Pending owner decisions 1-2 (exclude_candidate, review) stay "pending" until confirmed.
 schema_version = 1
-audio_root = "data/dataset"
+audio_root = "artifacts/inputs/dataset"
 teacher_policy = "owner_bulk_keep"
 preserve_split = true
 excluded_classes = ["game_processed_voice", "alternate_delivery", "manual_exceptions"]

@@ -1,4 +1,4 @@
-"""Extract the MiSide Russian voice pack (ogg + transcripts) into data/raw/ and write data/raw/manifest.jsonl.
+"""Extract the MiSide Russian voice pack (ogg + transcripts) into artifacts/inputs/raw/ and write its manifest.jsonl.
 
 Idempotent: outputs are overwritten in place; the source install is never modified.
 Usage: python mita/data/extract_audio.py
@@ -17,19 +17,26 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+
 # ---------------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------------
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = paths.repo_root()
 SOURCE_AUDIO = Path(r"E:\SteamLibrary\steamapps\common\MiSide\Data\LanguagesVoice\Russian-Dream Cast")
 SOURCE_TEXTS = Path(r"E:\SteamLibrary\steamapps\common\MiSide\Data\Languages\Russian")
 
-OUT_AUDIO = PROJECT_ROOT / "data" / "raw" / "audio" / "ru"
-OUT_TEXTS = PROJECT_ROOT / "data" / "raw" / "transcripts" / "ru"
-OUT_MANIFEST = PROJECT_ROOT / "data" / "raw" / "manifest.jsonl"
-OUT_REPORT_JSON = PROJECT_ROOT / "data" / "raw" / "extract_report.json"
-OUT_REPORT_MD = PROJECT_ROOT / "data" / "raw" / "extract_report.md"
+RAW_REL = (paths.inputs_root() / "raw").relative_to(paths.repo_root()).as_posix()
+
+OUT_AUDIO = paths.inputs_root() / "raw" / "audio" / "ru"
+OUT_TEXTS = paths.inputs_root() / "raw" / "transcripts" / "ru"
+OUT_MANIFEST = paths.inputs_root() / "raw" / "manifest.jsonl"
+OUT_REPORT_JSON = paths.inputs_root() / "raw" / "extract_report.json"
+OUT_REPORT_MD = paths.inputs_root() / "raw" / "extract_report.md"
 
 FFPROBE_WORKERS = 16
 PLAYER_PLACEHOLDER = "[player]"
@@ -324,7 +331,7 @@ def build_manifest_rows(
             {
                 "id": n,
                 "category": category,
-                "audio_relpath": f"data/raw/audio/ru/{category}/{p.name}",
+                "audio_relpath": f"{RAW_REL}/audio/ru/{category}/{p.name}",
                 "text": clean_text(tl.text),
                 "text_raw": tl.text,
                 "speaker_raw": tl.speaker_raw,

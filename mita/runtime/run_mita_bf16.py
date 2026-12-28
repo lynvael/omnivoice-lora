@@ -1,4 +1,7 @@
-r"""End-to-end Mita inference with the merged fp32 ``models/`` dir cast to bfloat16 at load.
+r"""End-to-end Mita inference with the current build full model dir cast to bfloat16 at load.
+
+The default model dir is ``artifacts/models/<build-id>/models`` from
+``artifacts/releases/current.json``; override with ``--model``.
 
 python -m mita.runtime.run_mita_bf16
 """
@@ -8,13 +11,17 @@ import sys
 from pathlib import Path
 from typing import Any, cast
 
-ROOT = Path(__file__).resolve().parents[2]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+
+ROOT = paths.repo_root()
 sys.path.insert(0, str(ROOT))
 
 from mita.runtime.runtime import free_model, load_model, patch_instruct  # noqa: E402
 
-DEFAULT_MODEL_DIR = ROOT / "models"
-DEFAULT_OUT_PATH = ROOT / "tmp" / "mita_bf16.wav"
+DEFAULT_OUT_PATH = paths.scratch_root() / "mita_bf16.wav"
 
 DEFAULT_TEXT = "«Привет, я Мита! Как твои дела?"
 INSTRUCT = "mita"
@@ -31,7 +38,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--num-step", type=int, default=64)
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--device", default="cuda:0")
-    parser.add_argument("--model", type=Path, default=DEFAULT_MODEL_DIR)
+    parser.add_argument(
+        "--model",
+        type=Path,
+        default=None,
+        help="model dir (default: current build full model dir from artifacts/releases/current.json)",
+    )
     return parser.parse_args()
 
 
@@ -69,7 +81,7 @@ def main() -> None:
     from omnivoice.utils.common import fix_random_seed
 
     args = parse_args()
-    model_dir = args.model.resolve()
+    model_dir = (args.model if args.model is not None else paths.current_full_model_dir()).resolve()
 
     if not model_dir.is_dir():
         sys.exit(f"model dir not found: {model_dir}")

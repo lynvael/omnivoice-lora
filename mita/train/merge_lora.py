@@ -1,7 +1,8 @@
 r"""Merge a LoRA checkpoint into a self-contained, deployable OmniVoice dir.
 
 Usage: vendor\OmniVoice\.venv\Scripts\python.exe mita\train\merge_lora.py
-       --checkpoint runs\mita_v1\checkpoint-200 --out-dir tmp\merge_test
+       --checkpoint artifacts\runs\train\mita_v1\checkpoint-200 \
+       --out-dir artifacts\scratch\merge_test
 Dry-run by default; --yes runs the upstream merge, then verifies the artifact. The MERGE_IN_PROGRESS
 marker stays in the out-dir on any failure, so a half-written dir is never mistaken for a model.
 """
@@ -23,8 +24,13 @@ from pathlib import Path
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
-ROOT = Path(__file__).resolve().parents[2]
-VENDOR = ROOT / "vendor" / "OmniVoice"
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+
+ROOT = paths.repo_root()
+VENDOR = paths.vendor_root() / "OmniVoice"
 VENV_PY = VENDOR / ".venv" / "Scripts" / "python.exe"
 
 MARKER = "MERGE_IN_PROGRESS"
@@ -139,6 +145,10 @@ def preflight(args) -> dict:
         if not ok:
             die(f"{name}: {detail}")
 
+    out = Path(args.out_dir).resolve()
+    reason = paths.protected_write_reason(out)
+    check("out-dir is not a protected write target", reason is None, reason or str(out))
+
     # The merge runs as a subprocess of THIS interpreter: a missing omnivoice must fail here, not in the child.
     have_omni = importlib.util.find_spec("omnivoice") is not None
     check("interpreter has omnivoice", have_omni,
@@ -196,7 +206,6 @@ def preflight(args) -> dict:
         detail += f" (or pass --base-model {_q(trained_from)} to merge into the snapshot it was trained from)"
     check("base match (trained-from == base)", base_match, detail)
 
-    out = Path(args.out_dir).resolve()
     base_r, ckpt_r = base.resolve(), ckpt.resolve()
 
     def overlaps(p: Path, q: Path) -> bool:

@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from mita import paths
 from mita.audit import __main__ as audit_main
 from mita.audit.cases import stress_v1
 from mita.audit.cases.stress_v1 import ACUTE
@@ -220,7 +221,23 @@ def fake_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         ]
 
     monkeypatch.setattr(stress_suite, "default_model_specs", fake_specs)
+    monkeypatch.setattr(stress_suite.paths, "current_full_model_dir", lambda: model_dir)
     return root
+
+
+def test_default_model_specs_use_current_build_and_artifacts_r32_adapter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    current_full = tmp_path / "artifacts" / "models" / "build-x" / "models"
+    monkeypatch.setattr(paths, "current_full_model_dir", lambda: current_full)
+    base = tmp_path / "base_snapshot"
+    specs = stress_suite.default_model_specs(base_snapshot=base)
+    assert [spec["label"] for spec in specs] == ["r16-2400", "clean-base", "r32-1200"]
+    assert specs[0]["path"] == current_full
+    assert specs[2]["adapter"] == stress_suite.R32_ADAPTER_DEFAULT
+    assert stress_suite.R32_ADAPTER_DEFAULT == (
+        paths.runs_root() / "train" / "mita_clean_r32_run1" / "checkpoint-1200"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -451,8 +468,11 @@ def test_probe_rows_record_missing_responses_and_errors() -> None:
 #  CLI dry-run and write mode with stub runners
 # --------------------------------------------------------------------------- #
 
-def test_stress_cli_dry_run_writes_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_stress_cli_dry_run_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     runs_dir = tmp_path / "runs"
+    monkeypatch.setattr(stress_suite.paths, "current_full_model_dir", lambda: tmp_path / "models")
     code = audit_main.main(["stress", "--runs-dir", str(runs_dir)])
     out = capsys.readouterr().out
     assert code == 0
@@ -595,6 +615,7 @@ def test_stress_with_audio_demo_fake_runner(tmp_path: Path, fake_models: Path) -
     ]
     assert len(generations) == 5
     assert all(row["status"] == "ok" and row["seed"] == 1234 for row in generations)
+    assert all(row["model_path"].endswith("fake_models/r16") for row in generations)
     assert {row["api_input"] for row in generations} == {
         fmt["api_input"] for fmt in stress_v1.build_formats(next(
             c for c in stress_v1.builtin_cases() if c["case_id"] == "hom_dorogoy_b"

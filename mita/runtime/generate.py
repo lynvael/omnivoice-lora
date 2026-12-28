@@ -1,6 +1,7 @@
 r"""Render frozen phrases with OmniVoice (base or LoRA) — deterministic per-phrase seeds.
 
-python -m mita.runtime.generate --phrases eval\phrases.jsonl --out-dir eval\audio\base_native --instruct mita
+python -m mita.runtime.generate --phrases eval\phrases.jsonl \
+    --out-dir artifacts\runs\eval\audio\base_native --instruct mita
 """
 
 import argparse
@@ -14,7 +15,12 @@ from typing import Any, TypedDict, cast
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
-ROOT = Path(__file__).resolve().parents[2]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+
+ROOT = paths.repo_root()
 sys.path.insert(0, str(ROOT))
 
 from mita.runtime.model_args import (  # noqa: E402

@@ -58,7 +58,7 @@
 Примеры:
   python -m mita.distil.generate_phrases --help
   python -m mita.distil.generate_phrases --dry-run
-  python -m mita.distil.generate_phrases --count 500 --out data/distil/long/source_phrases.jsonl
+  python -m mita.distil.generate_phrases --count 500 --out artifacts/inputs/distil/long/source_phrases.jsonl
 """
 
 from __future__ import annotations
@@ -85,14 +85,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[2]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-OUT_DEFAULT = "data/distil/long/source_phrases.jsonl"
+from mita import paths  # noqa: E402
+
+ROOT = paths.repo_root()
+
+OUT_DEFAULT = str(paths.inputs_root() / "distil" / "long" / "source_phrases.jsonl")
 REPORT_NAME_DEFAULT = "generation_report.json"
-EVAL_DEFAULT = "eval/phrases.jsonl"
+EVAL_DEFAULT = str(paths.eval_root() / "phrases.jsonl")
 DEFAULT_EXCLUDES = (
-    "data/raw/finetune/manifest_train.jsonl",
-    "data/distil/texts/phrases.jsonl",
+    str(paths.inputs_root() / "raw" / "finetune" / "manifest_train.jsonl"),
+    str(paths.inputs_root() / "distil" / "texts" / "phrases.jsonl"),
 )
 DEFAULT_COUNT = 500
 DEFAULT_BATCH_SIZE = 20

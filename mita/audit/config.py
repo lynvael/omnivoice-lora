@@ -257,8 +257,8 @@ THRESHOLD_DEFS: dict[str, dict[str, Any]] = {
 def default_config() -> dict[str, Any]:
     return {
         "profile": DEFAULT_PROFILE,
-        "runs_dir": "runs/data_quality",
-        "dataset": {"manifest": "data/dataset/manifest.jsonl"},
+        "runs_dir": "artifacts/runs/data_quality",
+        "dataset": {"manifest": "artifacts/inputs/dataset/manifest.jsonl"},
         "checks": {"technical": True, "duplicates": True, "text": True},
         "thresholds": {key: definition["default"] for key, definition in THRESHOLD_DEFS.items()},
         "analysis": {

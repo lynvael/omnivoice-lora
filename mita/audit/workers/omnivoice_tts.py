@@ -34,7 +34,12 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[3]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from mita import paths  # noqa: E402
+
+ROOT = paths.repo_root()
 SUPPORTED_DTYPES = {"bfloat16": "bfloat16", "float16": "float16", "float32": "float32"}
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -220,6 +225,12 @@ def build_audio_response(
     }
 
 
+def _resolve_model_dir(value: str) -> Path:
+    if value == "models":
+        return paths.current_full_model_dir()
+    return Path(value).expanduser().resolve()
+
+
 def _llm_dtype_summary(model: Any) -> dict[str, Any]:
     counts: dict[str, int] = {}
     for param in model.llm.parameters():
@@ -237,7 +248,7 @@ def _load_model(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
 
     patch_instruct(args.instruct)
     dtype = getattr(torch, SUPPORTED_DTYPES[args.dtype])
-    model_dir = Path(args.model).expanduser().resolve()
+    model_dir = _resolve_model_dir(args.model)
     if not model_dir.is_dir():
         raise WorkerError(f"model dir not found: {model_dir}")
     t0 = time.time()
@@ -359,7 +370,9 @@ def _run(
 
 def run_worker(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Offline OmniVoice TTS worker (JSONL stdin/stdout).")
-    parser.add_argument("--model", required=True, help="local model dir (e.g. models/)")
+    parser.add_argument(
+        "--model", required=True, help="local model dir ('models' resolves to the current build full model dir)"
+    )
     parser.add_argument("--audio-dir", required=True, help="directory for generated WAV files")
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--dtype", default="bfloat16", choices=sorted(SUPPORTED_DTYPES))

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -61,6 +62,12 @@ def _write_gguf(d: Path, tag: str = "new") -> None:
     d.mkdir(parents=True, exist_ok=True)
     for name in rm.GGUF_FILES:
         (d / name).write_bytes(b"GGUF" + tag.encode())
+
+
+def _write_repo_card(repo: Path) -> None:
+    card = repo / "docs" / "hf" / "README.md"
+    card.parent.mkdir(parents=True, exist_ok=True)
+    card.write_text("# HF card\n", encoding="utf-8")
 
 
 @pytest.fixture
@@ -141,6 +148,20 @@ def _args(env: dict, *extra: str, kind: str = "checkpoint", log_dir: bool = True
 def _ctx(env: dict, *extra: str, kind: str = "checkpoint") -> dict:
     args = rm.build_parser().parse_args(_args(env, *extra, kind=kind))
     return rm.preflight(args)
+
+
+def _default_args(env: dict, *extra: str) -> list[str]:
+    return [
+        "--checkpoint",
+        str(env["ckpt"]),
+        "--base-model",
+        str(env["base"]),
+        "--python",
+        str(env["python"]),
+        "--gguf-pythonpath",
+        str(env["gguf_pp"]),
+        *extra,
+    ]
 
 
 def _args_with_log_dir(env: dict, log_dir: Path | str, *extra: str, kind: str = "checkpoint") -> list[str]:
@@ -395,6 +416,92 @@ def test_empty_existing_models_allowed_without_force(env: dict, capsys: pytest.C
     (env["out_root"] / rm.MODELS).mkdir()
     rm.main(_args(env))
     assert "DRY-RUN" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- default build target
+def test_default_output_root_and_log_dir_use_artifacts_layout(
+    env: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _write_repo_card(repo)
+    monkeypatch.setattr(rm.paths, "REPO_ROOT", repo)
+    ctx = rm.preflight(rm.build_parser().parse_args(_default_args(env)))
+    build_id = ctx["output_root"].name
+    match = re.fullmatch(r"(\d{8}T\d{6}Z)-checkpoint-2400", build_id)
+    assert match is not None
+    stamp = match.group(1)
+    assert ctx["output_root"] == repo / "artifacts" / "models" / build_id
+    assert ctx["log_dir"] == repo / "artifacts" / "logs" / "model_builds" / f"checkpoint-2400-{stamp}"
+    assert not (repo / "artifacts").exists()
+    capsys.readouterr()
+
+
+def test_build_id_selects_target_build_dir(
+    env: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _write_repo_card(repo)
+    monkeypatch.setattr(rm.paths, "REPO_ROOT", repo)
+    ctx = rm.preflight(rm.build_parser().parse_args(_default_args(env, "--build-id", "my-build-1")))
+    assert ctx["output_root"] == repo / "artifacts" / "models" / "my-build-1"
+
+
+@pytest.mark.parametrize("bad", ["../escape", "a/b", "..", ".", "con"])
+def test_invalid_build_id_rejected(
+    env: dict, bad: str, capsys: pytest.CaptureFixture
+) -> None:
+    with pytest.raises(SystemExit):
+        rm.main(_default_args(env, "--build-id", bad))
+    captured = capsys.readouterr()
+    assert "build_id is a safe slug" in captured.out + captured.err
+
+
+def test_existing_nonempty_default_build_dir_requires_force(
+    env: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    repo = tmp_path / "repo"
+    target = repo / "artifacts" / "models" / "fixed-build"
+    target.mkdir(parents=True)
+    (target / "README.md").write_text("existing", encoding="utf-8")
+    _write_repo_card(repo)
+    monkeypatch.setattr(rm.paths, "REPO_ROOT", repo)
+
+    with pytest.raises(SystemExit):
+        rm.main(_default_args(env, "--build-id", "fixed-build"))
+    err = capsys.readouterr().err
+    assert "--force" in err
+    assert "target build dir non-empty" in err
+    assert (target / "README.md").read_text(encoding="utf-8") == "existing"
+
+    rm.main(_default_args(env, "--build-id", "fixed-build", "--force"))
+    out = capsys.readouterr().out
+    assert "DRY-RUN" in out
+    assert str(target) in out
+
+
+def test_force_backup_stays_inside_target_build_dir(
+    env: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    repo = tmp_path / "repo"
+    target = repo / "artifacts" / "models" / "fixed-build"
+    old_models = target / rm.MODELS
+    _write_models(old_models, "old")
+    (old_models / "old_marker.txt").write_text("old", encoding="utf-8")
+    _write_repo_card(repo)
+    monkeypatch.setattr(rm.paths, "REPO_ROOT", repo)
+
+    argv = _default_args(env, "--build-id", "fixed-build", "--yes", "--force")
+    ctx = rm.preflight(rm.build_parser().parse_args(argv))
+    assert ctx["backup_root"].parent == target
+    runner, _ = _fake_runner(fail_step="merge_lora")
+    capsys.readouterr()
+    with pytest.raises(rm.RebuildError):
+        rm.execute(ctx, runner)
+    assert (old_models / "old_marker.txt").read_text(encoding="utf-8") == "old"
+    assert not list((repo / "artifacts" / "models").glob(".rebuild_backup_*"))
+    assert not list(target.glob(".rebuild_backup_*"))
 
 
 # ---------------------------------------------------------------- command construction / execution
@@ -762,18 +869,18 @@ def test_existing_backup_dir_warned_not_deleted_and_log_rejected(env: dict, caps
     stale.mkdir()
     (stale / "keep.txt").write_text("keep", encoding="utf-8")
 
-    rm.main(_args(env))
+    rm.main(_args(env, "--force"))
     out = capsys.readouterr().out
     assert "[WARN]" in out
     assert str(stale) in out
     assert (stale / "keep.txt").read_text(encoding="utf-8") == "keep"
 
     with pytest.raises(SystemExit):
-        rm.main(_args_with_log_dir(env, stale / "logs"))
+        rm.main(_args_with_log_dir(env, stale / "logs", "--force"))
     assert "log dir safe" in capsys.readouterr().err
 
     runner, _ = _fake_runner()
-    ctx = _ctx(env, "--yes")
+    ctx = _ctx(env, "--yes", "--force")
     capsys.readouterr()
     report = rm.execute(ctx, runner)
     assert report["status"] == "ok"
@@ -1121,6 +1228,295 @@ def test_probe_runtime_checks_tokenizers_and_transformers(
     assert rm.probe_runtime(Path("fake.exe")) == "torch mock"
     for name in ("torch", "safetensors", "omnivoice", "tokenizers", "transformers"):
         assert name in seen["code"]
+
+
+def test_execute_writes_card_and_incomplete_manifest(env: dict, capsys: pytest.CaptureFixture) -> None:
+    runner, _ = _fake_runner()
+    ctx = _ctx(env, "--yes")
+    capsys.readouterr()
+    report = rm.execute(ctx, runner)
+    assert report["status"] == "ok"
+
+    card_src = Path(__file__).resolve().parents[1] / "docs" / "hf" / "README.md"
+    readme = env["out_root"] / "README.md"
+    assert readme.read_bytes() == card_src.read_bytes()
+
+    doc = json.loads((env["out_root"] / "build.json").read_text(encoding="utf-8"))
+    assert doc["schema_version"] == 1
+    assert doc["build_id"] == env["out_root"].name
+    assert doc["status"] == "incomplete"
+    assert doc["inventoried_at"] is None
+    assert doc["created_at"]
+    prov = doc["provenance"]
+    assert prov["status"] == "verified"
+    assert prov["origin"] == "rebuild_models"
+    assert prov["source"]["kind"] == "checkpoint"
+    assert prov["source"]["id"] == "checkpoint-2400"
+    assert prov["source"]["available"] is True
+    assert prov["source"]["sha256"] == hashlib.sha256(b"adapter-weights").hexdigest()
+    assert prov["source"]["adapter_config"]["r"] == 16
+    assert prov["base"]["resolved_path"] == str(env["base"])
+    assert prov["base"]["model_safetensors_sha256"] == hashlib.sha256(b"base-weights").hexdigest()
+    assert prov["base"]["repo"] == "k2-fsa/OmniVoice"
+    assert prov["base"]["commit"] == COMMIT
+    assert [s["step"] for s in prov["transformations"]["pipeline"]] == [
+        "merge_lora",
+        "build_compact_model",
+        "prune_text_vocab",
+        "convert_mita_gguf",
+        "hf_card",
+    ]
+    assert prov["tool_revisions"]["tools"]
+    assert prov["limitations"] == []
+
+    files = doc["files"]
+    assert "build.json" not in files
+    assert files["models/model.safetensors"] == {
+        "sha256": hashlib.sha256(b"model-new").hexdigest(),
+        "bytes": len(b"model-new"),
+    }
+    assert "models_compact_pruned/prune_meta.json" in files
+    assert "models_gguf/" + rm.GGUF_FILES[0] in files
+    assert files["README.md"] == {
+        "sha256": hashlib.sha256(card_src.read_bytes()).hexdigest(),
+        "bytes": len(card_src.read_bytes()),
+    }
+    assert all(not rel.startswith("build/") for rel in files)
+    assert report["build_manifest"] == str(env["out_root"] / "build.json")
+    assert report["readme"]["sha256"] == files["README.md"]["sha256"]
+
+
+def test_execute_soup_manifest_records_soup_source(env: dict, capsys: pytest.CaptureFixture) -> None:
+    runner, _ = _fake_runner()
+    ctx = _ctx(env, "--yes", kind="soup")
+    capsys.readouterr()
+    rm.execute(ctx, runner)
+    doc = json.loads((env["out_root"] / "build.json").read_text(encoding="utf-8"))
+    source = doc["provenance"]["source"]
+    assert source["kind"] == "soup"
+    assert source["id"] == "soup-345"
+    assert source["soup_meta"]["name"] == "soup-345"
+
+
+def test_manifest_write_failure_rolls_back_card_manifest_and_outputs(
+    env: dict, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    old_models = env["out_root"] / rm.MODELS
+    _write_models(old_models, "old")
+    (env["out_root"] / "README.md").write_text("old card", encoding="utf-8")
+    (env["out_root"] / "build.json").write_text('{"old": true}', encoding="utf-8")
+    runner, _ = _fake_runner()
+    ctx = _ctx(env, "--yes", "--force")
+    capsys.readouterr()
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(rm.build_manifest, "write_incomplete_manifest", boom)
+    with pytest.raises(rm.RebuildError, match="disk full"):
+        rm.execute(ctx, runner)
+
+    assert (env["out_root"] / "README.md").read_text(encoding="utf-8") == "old card"
+    assert (env["out_root"] / "build.json").read_text(encoding="utf-8") == '{"old": true}'
+    assert (old_models / "model.safetensors").read_text(encoding="utf-8") == "model-old"
+    assert not list(env["out_root"].glob(".rebuild_backup_*"))
+    doc = json.loads((env["log_dir"] / "rebuild_report.json").read_text(encoding="utf-8"))
+    assert doc["status"] == "failed"
+
+
+def test_manifest_write_failure_leaves_no_new_card_or_manifest(
+    env: dict, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    runner, _ = _fake_runner()
+    ctx = _ctx(env, "--yes")
+    capsys.readouterr()
+
+    def boom(*args, **kwargs):
+        raise OSError("boom")
+
+    monkeypatch.setattr(rm.build_manifest, "write_incomplete_manifest", boom)
+    with pytest.raises(rm.RebuildError):
+        rm.execute(ctx, runner)
+    assert not (env["out_root"] / "README.md").exists()
+    assert not (env["out_root"] / "build.json").exists()
+    for name in (rm.MODELS, rm.COMPACT, rm.PRUNED, rm.GGUF):
+        assert not (env["out_root"] / name).exists()
+
+
+# ---------------------------------------------------------------- protected write targets
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "eval/build-out",
+        "configs/build-out",
+        "mita/build-out",
+        "docs/build-out",
+        "scripts/build-out",
+        "requirements/build-out",
+        "tests/build-out",
+        "artifacts/inputs/dataset",
+        "artifacts/derived/omni",
+        "artifacts/releases/build-out",
+        "artifacts/models",
+    ],
+)
+def test_rebuild_refuses_protected_output_root(
+    env: dict, rel: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    repo = _promoted_repo(tmp_path, monkeypatch)
+    target = repo / rel
+    argv = _args(env, "--force")
+    argv[argv.index("--output-root") + 1] = str(target)
+    with pytest.raises(SystemExit):
+        rm.main(argv)
+    err = capsys.readouterr().err
+    assert "output_root is an allowed write target" in err or "output_root is not a promoted build" in err
+    assert not target.exists()
+
+
+def test_rebuild_refuses_output_root_tracked_root_file(
+    env: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    repo = _promoted_repo(tmp_path, monkeypatch)
+    (repo / "README.md").write_text("# repo readme\n", encoding="utf-8")
+    argv = _args(env, "--force")
+    argv[argv.index("--output-root") + 1] = str(repo / "README.md")
+    with pytest.raises(SystemExit):
+        rm.main(argv)
+    assert "output_root is dir or absent" in capsys.readouterr().err
+
+
+def test_rebuild_log_dir_protected_targets_rejected(
+    env: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    repo = _promoted_repo(tmp_path, monkeypatch)
+    cases = [
+        (repo / "artifacts" / "models" / "promo-1" / "logs", "promoted build"),
+        (repo / "eval" / "logs", "protected project area"),
+        (repo / "tests" / "logs", "protected project area"),
+        (repo / "artifacts" / "inputs" / "dataset" / "logs", "read-only artifact tree"),
+        (repo / "README.md", "protected root file"),
+    ]
+    for log_dir, needle in cases:
+        argv = [*_default_args(env, "--build-id", "fresh-log"), "--log-dir", str(log_dir)]
+        with pytest.raises(SystemExit):
+            rm.main(argv)
+        err = capsys.readouterr().err
+        assert "log dir safe" in err
+        assert needle in err
+        assert not log_dir.exists()
+
+
+def test_rebuild_log_dir_overlapping_output_root_rejected(
+    env: dict, capsys: pytest.CaptureFixture
+) -> None:
+    for log_dir in (env["out_root"], env["out_root"] / "logs", env["out_root"].parent):
+        with pytest.raises(SystemExit):
+            rm.main(_args_with_log_dir(env, log_dir))
+        err = capsys.readouterr().err
+        assert "log dir safe" in err
+        assert "overlaps output_root" in err
+    assert not env["log_dir"].exists()
+
+
+def test_explicit_nonempty_output_root_requires_force_and_empty_allowed(
+    env: dict, capsys: pytest.CaptureFixture
+) -> None:
+    rm.main(_args(env))
+    assert "DRY-RUN" in capsys.readouterr().out  # existing empty output_root is allowed
+
+    readme = env["out_root"] / "README.md"
+    readme.write_text("existing card\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        rm.main(_args(env))
+    err = capsys.readouterr().err
+    assert "--force" in err
+    assert "target build dir non-empty" in err
+    assert readme.read_text(encoding="utf-8") == "existing card\n"
+
+    rm.main(_args(env, "--force"))
+    assert "DRY-RUN" in capsys.readouterr().out
+    assert readme.read_text(encoding="utf-8") == "existing card\n"
+
+
+def test_stale_build_top_level_dir_refused_even_with_force(
+    env: dict, capsys: pytest.CaptureFixture
+) -> None:
+    stale = env["out_root"] / "build"
+    stale.mkdir()
+    (stale / "README.md").write_text("# stale package\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit):
+        rm.main(_args(env, "--force"))
+    err = capsys.readouterr().err
+    assert "unexpected" in err
+    assert "build" in err
+    assert "--force" in err
+    assert (stale / "README.md").read_text(encoding="utf-8") == "# stale package\n"
+    assert not env["log_dir"].exists()
+
+
+def _promoted_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, build_id: str = "promo-1") -> Path:
+    repo = tmp_path / "repo"
+    card = repo / "docs" / "hf" / "README.md"
+    card.parent.mkdir(parents=True, exist_ok=True)
+    card.write_text("# card\n", encoding="utf-8")
+    releases = repo / "artifacts" / "releases"
+    releases.mkdir(parents=True, exist_ok=True)
+    doc = {"schema_version": 1, "release_id": "r1", "build_id": build_id}
+    (releases / "current.json").write_text(json.dumps(doc), encoding="utf-8")
+    (releases / "r1.json").write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(rm.paths, "REPO_ROOT", repo)
+    return repo
+
+
+def test_rebuild_refuses_promoted_target_even_with_force(
+    env: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    repo = _promoted_repo(tmp_path, monkeypatch)
+    promoted_dir = repo / "artifacts" / "models" / "promo-1"
+
+    with pytest.raises(SystemExit):
+        rm.main(_default_args(env, "--build-id", "promo-1", "--force"))
+    captured = capsys.readouterr()
+    assert "output_root is not a promoted build" in captured.out
+    assert "promoted build 'promo-1'" in captured.err
+    assert "use a new build ID instead" in captured.err
+
+    argv = _args(env, "--force")
+    argv[argv.index("--output-root") + 1] = str(promoted_dir)
+    with pytest.raises(SystemExit):
+        rm.main(argv)
+    assert "promoted build 'promo-1'" in capsys.readouterr().err
+
+    argv = _args(env, "--force")
+    argv[argv.index("--output-root") + 1] = str(promoted_dir / "nested")
+    with pytest.raises(SystemExit):
+        rm.main(argv)
+    assert "promoted build 'promo-1'" in capsys.readouterr().err
+
+    argv = _args(env)
+    argv[argv.index("--output-root") + 1] = str(repo / "artifacts" / "models")
+    with pytest.raises(SystemExit):
+        rm.main(argv)
+    assert "promoted build 'promo-1'" in capsys.readouterr().err
+
+
+def test_rebuild_allows_unpromoted_new_build_with_promoted_present(
+    env: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    repo = _promoted_repo(tmp_path, monkeypatch)
+    rm.main(_default_args(env, "--build-id", "fresh-1"))
+    out = capsys.readouterr().out
+    assert "DRY-RUN" in out
+    assert "output_root is not a promoted build" in out
+    assert "card source exists" in out
+    assert not (repo / "artifacts" / "models" / "fresh-1").exists()
+
+    argv = _args(env)
+    argv[argv.index("--output-root") + 1] = str(repo / "artifacts" / "models" / "fresh-2")
+    rm.main(argv)
+    assert "DRY-RUN" in capsys.readouterr().out
 
 
 def test_source_adapter_sha_mismatch_detected_even_with_same_size_and_mtime(

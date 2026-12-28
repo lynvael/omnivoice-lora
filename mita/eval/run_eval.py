@@ -19,16 +19,21 @@ from pathlib import Path
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from mita import paths  # noqa: E402
+from mita.eval import eval_guard  # noqa: E402
 from mita.runtime.model_args import (  # noqa: E402
     MODEL_NAME,
     ModelSelectionParser,
     resolve_model_ref,
 )
 
-PROJECT_PYTHON = ROOT / ".venv" / "Scripts" / "python.exe"
+ROOT = paths.repo_root()
+sys.path.insert(0, str(ROOT))
+
+PROJECT_PYTHON = paths.venv_root() / "Scripts" / "python.exe"
 BASELINE_VARIANTS = ("base_native", "base_mita_tag")
 BOOTSTRAP_N = 2000
 BOOTSTRAP_SEED = 20261115
@@ -38,9 +43,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap = ModelSelectionParser(description=__doc__)
     ap.add_argument("--variant", required=True, help="variant name, e.g. base_native, lora-600")
     ap.add_argument("--instruct", required=True, help='voice-design instruct, e.g. "female, young adult" or "mita"')
-    ap.add_argument("--phrases", default=str(ROOT / "eval" / "phrases.jsonl"))
-    ap.add_argument("--audio-root", default=str(ROOT / "eval" / "audio"))
-    ap.add_argument("--results-dir", default=str(ROOT / "eval" / "results"))
+    ap.add_argument("--phrases", default=str(paths.eval_root() / "phrases.jsonl"))
+    ap.add_argument("--audio-root", default=str(paths.eval_outputs_root() / "audio"))
+    ap.add_argument("--results-dir", default=str(paths.eval_outputs_root() / "results"))
     ap.add_argument("--seed", type=int, default=1234)
     m = ap.add_mutually_exclusive_group()
     m.add_argument("--lora-adapter", default=None, help="LoRA adapter checkpoint dir")
@@ -330,7 +335,7 @@ def stage_wer(args, audio_dir: Path, results_dir: Path, variant: str) -> tuple[d
         wer_json.unlink()  # no stale wer.json may survive a failed run
     cmd = [
         str(PROJECT_PYTHON),
-        str(ROOT / "mita" / "eval" / "wer.py"),
+        str(paths.repo_root() / "mita" / "eval" / "wer.py"),
         "--phrases",
         args.phrases,
         "--audio-dir",
@@ -471,9 +476,12 @@ def update_index(results_dir: Path, variant: str, merged: dict) -> None:
 
 
 def maybe_rebuild_baseline(results_dir: Path) -> None:
-    """Regenerate eval/baseline.json only when both baselines are complete (never downgrade to nulls)."""
+    """Write <results_dir>/baseline.json only when both baselines are complete.
+
+    Never downgrades to nulls and never writes inside the tracked frozen eval/ root.
+    """
     if not all((results_dir / f"{n}.json").is_file() for n in BASELINE_VARIANTS):
-        print("[note] eval/baseline.json not regenerated (both baseline variant results required)")
+        print("[note] derived baseline not regenerated (both baseline variant results required)")
         return
     from mita.eval.make_baseline import BaselineError, build
 
@@ -482,19 +490,38 @@ def maybe_rebuild_baseline(results_dir: Path) -> None:
     except BaselineError as e:
         print(f"[note] baseline.json not regenerated: {e}")
         return
-    print(f"regenerated eval/baseline.json (created={doc['created']})")
+    print(f"regenerated {results_dir / 'baseline.json'} (created={doc['created']})")
 
 
 def main() -> None:
     args = build_parser().parse_args()
     if args.limit > 0 and args.reuse_audio:
         sys.exit("--limit and --reuse-audio cannot be combined (reused audio is verified as the full frozen set)")
-    audio_dir = Path(args.audio_root) / args.variant
-    results_dir = Path(args.results_dir)
+    try:
+        variant = eval_guard.validate_variant(args.variant)
+    except ValueError as e:
+        sys.exit(str(e))
+    try:
+        audio_root = eval_guard.ensure_writable(Path(args.audio_root), label="--audio-root")
+        results_dir = eval_guard.ensure_writable(Path(args.results_dir), label="--results-dir")
+        audio_dir = eval_guard.ensure_within(audio_root, audio_root / variant, label="audio dir")
+        eval_guard.ensure_writable(audio_dir, label="audio dir")
+        derived = {
+            "result JSON": results_dir / f"{variant}.json",
+            "WER JSON": results_dir / f"{variant}.wer.json",
+            "WER log": results_dir / "logs" / f"{variant}.wer.log",
+            "index": results_dir / "index.json",
+            "baseline": results_dir / "baseline.json",
+        }
+        for label, path in derived.items():
+            eval_guard.ensure_within(results_dir, path, label=label)
+            eval_guard.ensure_writable(path, label=label)
+    except eval_guard.EvalPathError as e:
+        sys.exit(str(e))
     results_dir.mkdir(parents=True, exist_ok=True)
 
     print(
-        f"=== variant {args.variant} | instruct={args.instruct!r} | adapter={args.lora_adapter} "
+        f"=== variant {variant} | instruct={args.instruct!r} | adapter={args.lora_adapter} "
         f"| model={args.model} | base_model={args.base_model} ==="
     )
 
@@ -512,17 +539,17 @@ def main() -> None:
         wer, wer_s = None, 0.0
         print("[skip] WER")
     else:
-        wer, wer_s = stage_wer(args, audio_dir, results_dir, args.variant)
+        wer, wer_s = stage_wer(args, audio_dir, results_dir, variant)
 
     if args.skip_sim:
         sim, sim_s = None, 0.0
         print("[skip] SIM")
     else:
-        sim, sim_s = stage_sim(args, audio_dir, args.variant)
+        sim, sim_s = stage_sim(args, audio_dir, variant)
 
     flags = [f"{p['id']}:{','.join(p['flags'])}" for p in gen_meta["per_phrase"] if p["flags"]]
     merged = {
-        "variant": args.variant,
+        "variant": variant,
         "created": datetime.now(UTC).isoformat(timespec="seconds"),
         "instruct": args.instruct,
         "lora_adapter": args.lora_adapter,
@@ -543,7 +570,7 @@ def main() -> None:
         merged["wer_verdict"] = wer_verdict(wer)
     if sim is not None:
         merged["sim"] = sim
-        paired = paired_bootstrap(sim, results_dir, args.variant)
+        paired = paired_bootstrap(sim, results_dir, variant)
         if paired is not None:
             merged["paired_vs_base_mita_tag"] = paired
     merged["wall_s"] = {
@@ -551,9 +578,9 @@ def main() -> None:
         "wer": round(wer_s, 2),
         "sim": round(sim_s, 2),
     }
-    out = results_dir / f"{args.variant}.json"
+    out = results_dir / f"{variant}.json"
     out.write_text(json.dumps(merged, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-    update_index(results_dir, args.variant, merged)
+    update_index(results_dir, variant, merged)
     maybe_rebuild_baseline(results_dir)
     print(f"merged -> {out}")
     print(f"wall: render {render_s:.1f}s, wer {wer_s:.1f}s, sim {sim_s:.1f}s")

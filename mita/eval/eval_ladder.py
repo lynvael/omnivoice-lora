@@ -1,6 +1,6 @@
 r"""Score every checkpoint of a run with the frozen eval harness and apply the decision rule.
 
-Usage (vendor venv): python mita/eval/eval_ladder.py --run-dir runs/mita_v1 [--reuse | --self-test]
+Usage (vendor venv): python mita/eval/eval_ladder.py --run-dir artifacts/runs/train/mita_v1 [--reuse | --self-test]
 
 Decision rule: WER veto; rank survivors by sim_best_mean; winner only if paired
 bootstrap CI vs runner-up excludes 0 AND |delta| >= 0.05 (else TIE).
@@ -19,14 +19,18 @@ from typing import NoReturn
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from mita import paths  # noqa: E402
 from mita.runtime.model_args import MODEL_NAME, resolve_model_ref  # noqa: E402
 
-RESULTS = ROOT / "eval" / "results"
+ROOT = paths.repo_root()
+sys.path.insert(0, str(ROOT))
+
+RESULTS = paths.eval_outputs_root() / "results"
 TEMPLATE_RESULT = RESULTS / "base_mita_tag.json"
-SELFTEST_DIR = ROOT / "tmp" / "ladder_selftest"
+SELFTEST_DIR = paths.scratch_root() / "ladder_selftest"
 BOOTSTRAP_N = 2000
 BOOTSTRAP_SEED = 20261115
 DELTA_MIN = 0.05
@@ -171,7 +175,7 @@ def run_eval_for(ckpt: Path, variant: str, reuse: bool, base_model: str | None =
         return result_path
     cmd = [
         sys.executable,
-        str(ROOT / "mita" / "eval" / "run_eval.py"),
+        str(paths.repo_root() / "mita" / "eval" / "run_eval.py"),
         "--variant",
         variant,
         "--lora-adapter",
@@ -479,14 +483,16 @@ def self_test() -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--run-dir", help="training run dir containing checkpoint-* (e.g. runs\\mita_v1)")
+    ap.add_argument("--run-dir", help="training run dir containing checkpoint-* (e.g. artifacts\\runs\\train\\mita_v1)")
     ap.add_argument(
         "--base-model",
         default=None,
         help="base model dir/id passed to run_eval --base-model (adapters trained on a warmstart base)",
     )
     ap.add_argument(
-        "--reuse", action="store_true", help="skip variants whose eval/results/<variant>.json already exists"
+        "--reuse",
+        action="store_true",
+        help="skip variants whose artifacts/runs/eval/results/<variant>.json already exists",
     )
     ap.add_argument("--self-test", action="store_true", help="exercise the ranking logic on synthetic results (no GPU)")
     args = ap.parse_args()

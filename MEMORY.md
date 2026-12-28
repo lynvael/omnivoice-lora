@@ -6,8 +6,12 @@
 - Never read or commit secrets.
 - Frozen evaluation assets and finetune audio are read-only; never modify them. One approved exception happened once: frozen sim refs were path-prefix migrated, so older eval report hashes map to pre-move refs.
 - No `.cmd` scripts.
-- Never install torch into the project venv; torch lives only in the vendor OmniVoice venv.
+- Never install torch into the project venv; torch lives only in the vendor OmniVoice venv and the isolated GPU eval env under `artifacts/cache/eval_v2/`.
 - Models and datasets stay out of git.
+- All data, models, runs, evals, cache, scratch, and logs live under ignored `artifacts/`; tracked frozen `eval/`, `vendor/`, `configs/`, `requirements/` stay at repo root.
+- Model builds live in per-build directories under `artifacts/models/<build-id>/` in exact HF publish layout plus private `build.json`; the active build is resolved through a release pointer, publish source is the build directory, and `build.json` is never uploaded.
+- Release promotion is manual; there is no automatic eval gate for now.
+- Only one training checkpoint is retained (the v2 base run's checkpoint-2800); it is not the source of the current release build, whose source checkpoint was deleted. Other checkpoints and soups were deleted. Piper distillation is paused until the final GPU-model release (data/runs kept).
 - Public HF model repo carries the model artifacts and the HF card; dataset repo is private.
 - No evaluation table is published; no dataset info in the public model card (user decision).
 
@@ -17,7 +21,9 @@
 - RUAccent runs in its own CPU-only env, pinned to HF revision with sha256 manifest, offline fail-closed worker.
 - RUAccent marks stress with `+` before the vowel; known homograph misses: `Закрытый замок` → `з+амок`, `Шёлковый атлас` → `+атлас`.
 - Standalone GGUF conversion needs an isolated env with `gguf` and `numpy`; vendor venv lacks `gguf`.
-- Runtime outputs go to repo `tmp/`.
+- Runtime outputs go to `artifacts/scratch/`; build/run logs go to `artifacts/logs/`.
+- Eval stack must run on GPU (RTX 3060 Ti) with no silent CPU/int8 fallback; the eval_v2 metrics env is isolated with CUDA torch.
+- Named bash wrappers for routine tasks only pick the right venv interpreter and forward arguments; Python CLIs own defaults and safety (dry-run by default where applicable).
 
 ## Decisions
 - Clean base is the upstream OmniVoice snapshot; warm-start models were deleted and must not be used.
@@ -26,6 +32,8 @@
 - Full fp32 merged model supports voice cloning; compact fp16 build has pruned vocab and a decode-only tokenizer; GGUF build ships F16, Q8_0, Q4_K_M and an F32 tokenizer.
 - Checkpoints keep the remote base-model path from training. Never hand-edit checkpoints or adapters; the merge tool resolves the local snapshot by identity.
 - Rebuild tooling regenerates all artifacts from a checkpoint or soup, resolves the base locally only (no network/remote), is dry-run by default, and backs up/rolls back on failure.
+- Each build directory keeps a private manifest whose publish status starts incomplete and becomes complete only after layout and binary package checks; provenance confidence (verified/partial/unknown) is tracked separately.
+- Promoted builds (named by any release record) are never modified in place: rebuilds and standalone model tools refuse overlapping targets and require a new build id.
 - GGUF binaries accept only pre-encoded RVQ references; a raw WAV reference fails with the decode-only tokenizer.
 - OpenAI-compatible TTS server runs bf16 on the full model, has no auth (local only), serializes generation with a lock; setting duration disables chunking and adds ~0.2 s of padding.
 - Legacy one-shot `run_mita` entrypoint is broken (points at deleted compact models); use the bf16 runtime.

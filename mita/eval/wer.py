@@ -14,6 +14,12 @@ import unicodedata
 from importlib.metadata import version
 from pathlib import Path
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+from mita.eval import eval_guard  # noqa: E402
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
@@ -21,7 +27,7 @@ import num2words  # pure Python; verbalises integer tokens (upstream omnivoice[t
 
 NUM2WORDS_VERSION = version("num2words")
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = paths.repo_root()
 
 MODEL_NAME = "large-v3"
 LANGUAGE = "ru"
@@ -30,14 +36,14 @@ PROBE = None  # built lazily in load_asr
 
 if sys.platform == "win32":  # ctranslate2 CUDA DLLs (same workaround as data/transcribe_stt.py)
     for _pkg in ("cublas", "cudnn", "cuda_runtime", "cuda_nvrtc"):
-        _d = ROOT / ".venv" / "Lib" / "site-packages" / "nvidia" / _pkg / "bin"
+        _d = paths.venv_root() / "Lib" / "site-packages" / "nvidia" / _pkg / "bin"
         if _d.is_dir():
             os.environ["PATH"] = str(_d) + os.pathsep + os.environ["PATH"]
 
 
 def verify_frozen(phrases_path: Path, allow_drift: bool) -> None:
     """Refuse to run if the phrases file drifted from the frozen set."""
-    frozen_path = ROOT / "eval" / "frozen.json"
+    frozen_path = paths.eval_root() / "frozen.json"
     frozen = json.loads(frozen_path.read_text(encoding="utf-8"))
     sha = hashlib.sha256(phrases_path.read_bytes()).hexdigest()
     if sha != frozen["phrases_sha256"]:
@@ -111,11 +117,12 @@ def load_asr():
     try:
         model = WhisperModel(MODEL_NAME, device="cuda", compute_type="float16")
         list(model.transcribe(PROBE, language=LANGUAGE, beam_size=1)[0])  # force first GPU op
-        return model, "cuda", "float16"
-    except Exception as e:
-        print(f"[warn] CUDA failed ({type(e).__name__}: {e}); falling back to cpu/int8", file=sys.stderr)
-    model = WhisperModel(MODEL_NAME, device="cpu", compute_type="int8", cpu_threads=8)
-    return model, "cpu", "int8"
+    except Exception as exc:
+        raise RuntimeError(
+            f"CUDA ASR init failed for faster-whisper {MODEL_NAME} (device=cuda, compute_type=float16): "
+            f"{type(exc).__name__}: {exc}. CUDA is required; no CPU fallback is performed."
+        ) from exc
+    return model, "cuda", "float16"
 
 
 def main() -> None:
@@ -128,6 +135,10 @@ def main() -> None:
     ap.add_argument("--allow-drift", action="store_true", help="run even if phrases.jsonl drifted from the frozen set")
     args = ap.parse_args()
 
+    try:
+        out = eval_guard.ensure_writable(Path(args.out), label="--out")
+    except eval_guard.EvalPathError as e:
+        sys.exit(str(e))
     phrases_path = Path(args.phrases)
     audio_dir = Path(args.audio_dir)
     verify_frozen(phrases_path, args.allow_drift)
@@ -211,7 +222,6 @@ def main() -> None:
         "wall_s": round(time.time() - t0, 2),
         "per_phrase": per_phrase,
     }
-    out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(f"AGGREGATE: WER {wer_pct:.2f}%  (S={tot_S} D={tot_D} I={tot_I}) / ref_words={tot_ref}")

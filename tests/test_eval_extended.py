@@ -40,6 +40,12 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
+def test_extended_frozen_roots_cover_tracked_eval_and_inputs() -> None:
+    from mita import paths
+
+    assert extended.FROZEN_ROOTS == (paths.eval_root(), paths.inputs_root())
+
+
 def install_fake_audio(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state: dict[str, Any] = {
         "responses": {},
@@ -1738,7 +1744,6 @@ def test_real_cli_measure_f0_nisqa_and_compare(tmp_path: Path) -> None:
     env = os.environ.copy()
     env.setdefault("HF_HUB_OFFLINE", "1")
     env.setdefault("TRANSFORMERS_OFFLINE", "1")
-    env.setdefault("CUDA_VISIBLE_DEVICES", "")
     env.setdefault("OMP_NUM_THREADS", "4")
     current_path = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = str(repo_root) + (os.pathsep + current_path if current_path else "")
@@ -1852,7 +1857,6 @@ def test_real_cli_speaker_embeddings_drift_profile_distance(tmp_path: Path) -> N
     env = os.environ.copy()
     env.setdefault("HF_HUB_OFFLINE", "1")
     env.setdefault("TRANSFORMERS_OFFLINE", "1")
-    env.setdefault("CUDA_VISIBLE_DEVICES", "")
     env.setdefault("OMP_NUM_THREADS", "4")
     current_path = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = str(repo_root) + (os.pathsep + current_path if current_path else "")

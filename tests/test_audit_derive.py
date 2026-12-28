@@ -16,14 +16,15 @@ from typing import Any
 import numpy as np
 import pytest
 
+from mita import paths
 from mita.audit import artifacts, derive, pipeline
 from mita.audit.review.decisions import DecisionJournal
 
 SR = 22050
 ROOT = Path(__file__).resolve().parents[1]
-REAL_RUN = ROOT / "runs" / "data_quality" / "20261227T174538Z-core"
+REAL_RUN = paths.runs_root() / "data_quality" / "20261227T174538Z-core"
 REAL_POLICY = ROOT / "configs" / "audit_derive_policy.toml"
-CANONICAL_MANIFEST = ROOT / "data" / "dataset" / "manifest.jsonl"
+CANONICAL_MANIFEST = paths.inputs_root() / "dataset" / "manifest.jsonl"
 
 P = "real_LocationDialogue_"
 
@@ -874,10 +875,10 @@ def test_real_run_read_only_counts_and_overrides() -> None:
     assert CANONICAL_MANIFEST.is_file()
     canonical_before = hashlib.sha256(CANONICAL_MANIFEST.read_bytes()).hexdigest()
     source_before = _tree_hashes(REAL_RUN)
-    runs_before = {p.name for p in (ROOT / "runs" / "data_quality").iterdir()}
+    runs_before = {p.name for p in REAL_RUN.parent.iterdir()}
     plan = derive.build_derivation(REAL_RUN, REAL_POLICY)
     assert _tree_hashes(REAL_RUN) == source_before
-    assert {p.name for p in (ROOT / "runs" / "data_quality").iterdir()} == runs_before
+    assert {p.name for p in REAL_RUN.parent.iterdir()} == runs_before
     assert hashlib.sha256(CANONICAL_MANIFEST.read_bytes()).hexdigest() == canonical_before
 
     counts = plan["counts"]

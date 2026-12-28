@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the OmniVoice LoRA training manifests (all/train/dev/excluded) under data/raw/finetune/.
+"""Build the OmniVoice LoRA training manifests (all/train/dev/excluded) under artifacts/inputs/raw/finetune/.
 
 Run: python mita/data/build_finetune_manifest.py [--text-source manifest|final]
 """
@@ -18,10 +18,15 @@ from collections import Counter
 from pathlib import Path
 from typing import NoReturn
 
-ROOT = Path(__file__).resolve().parents[2]
-MANIFEST = ROOT / "data" / "raw" / "manifest.jsonl"
-MANIFEST_MITA = ROOT / "data" / "raw" / "manifest_mita.jsonl"
-OUT_DIR = ROOT / "data" / "raw" / "finetune"
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+
+ROOT = paths.repo_root()
+MANIFEST = paths.inputs_root() / "raw" / "manifest.jsonl"
+MANIFEST_MITA = paths.inputs_root() / "raw" / "manifest_mita.jsonl"
+OUT_DIR = paths.inputs_root() / "raw" / "finetune"
 AUDIO_DIR = OUT_DIR / "audio"
 
 SEED = 42
@@ -66,7 +71,7 @@ def parse_args() -> argparse.Namespace:
                     "fine-tune.")
     p.add_argument(
         "--text-source", choices=("manifest", "final"), default="manifest",
-        help="training text source: 'manifest' = data/raw/manifest.jsonl "
+        help="training text source: 'manifest' = artifacts/inputs/raw/manifest.jsonl "
              "'text' (authoritative, default; fails if text_final "
              "diverges); 'final' = derived view 'text_final' (divergence "
              "reported only)")
@@ -275,7 +280,7 @@ def main() -> None:
             f.unlink()
     total_bytes = 0
     for s in selected:
-        src = ROOT / s["src"]
+        src = paths.repo_root() / s["src"]
         if not src.is_file():
             fail(f"source audio missing: {src}")
         dst = AUDIO_DIR / f"{s['id']}.ogg"
@@ -299,7 +304,7 @@ def main() -> None:
     spot_idx = sorted({0, len(selected) - 1, step, 2 * step})
     for i in spot_idx:
         s = selected[i]
-        src = ROOT / s["src"]
+        src = paths.repo_root() / s["src"]
         dst = AUDIO_DIR / f"{s['id']}.ogg"
         h = sha256(dst)
         same = h == sha256(src)

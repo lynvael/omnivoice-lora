@@ -1,7 +1,7 @@
 r"""Tokenize the finetune manifests into WebDataset shards; run with the vendor venv, NOT the project .venv.
 
 Usage: vendor\OmniVoice\.venv\Scripts\python.exe mita\data\tokenize_shards.py --calibrate | --split train|dev|all
-       [--dataset-dir data/omni] [--manifest-dir DIR] [--shards-dir DIR]
+       [--dataset-dir artifacts/derived/omni] [--manifest-dir DIR] [--shards-dir DIR]
        [--calib-dir DIR] [--log-dir DIR] [--tokenizer-path DIR] [--force]
 """
 
@@ -20,10 +20,15 @@ from typing import cast
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
-ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_DATASET_DIR = ROOT / "data" / "omni"
-CALIB_DIR = ROOT / "tmp" / "shards_calib"
-LOG_DIR = ROOT / "logs"
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+
+ROOT = paths.repo_root()
+DEFAULT_DATASET_DIR = paths.derived_root() / "omni"
+CALIB_DIR = paths.scratch_root() / "shards_calib"
+LOG_DIR = paths.logs_root()
 CALIB_ROWS = 20
 CALIB_SEED = 20261115
 CALIB_MANIFEST_NAME = "manifest_calib.jsonl"
@@ -71,7 +76,7 @@ def reject_decode_only(tok: Path) -> None:
             f"{tok} is a decode-only audio tokenizer (decode_only.json present): its encoder "
             "weights are pruned, so encode() would run on random init and produce a garbage "
             "corpus. Pass the full tokenizer dir instead, e.g. --tokenizer-path "
-            "models\\audio_tokenizer"
+            "artifacts\\models\\<build-id>\\models\\audio_tokenizer"
         )
 
 
@@ -543,7 +548,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help=f"tokenize {CALIB_ROWS} train rows -> --calib-dir + processor calibration")
     mode.add_argument("--split", choices=["train", "dev", "all"])
     ap.add_argument("--dataset-dir", default=str(DEFAULT_DATASET_DIR),
-                    help="dataset dir with manifest_{train,dev}.jsonl and shards/ (default: data/omni)")
+                    help="dataset dir with manifest_{train,dev}.jsonl and shards/ "
+                         "(default: artifacts/derived/omni)")
     ap.add_argument("--manifest-dir", default=None,
                     help="override dir holding manifest_train.jsonl / manifest_dev.jsonl")
     ap.add_argument("--shards-dir", default=None,
@@ -556,7 +562,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def resolve_layout(args: argparse.Namespace) -> tuple[dict[str, Path], Path]:
-    """Manifest files by split and shard root; defaults target the canonical OmniVoice view data/omni."""
+    """Manifest files by split and shard root; defaults target the canonical OmniVoice view artifacts/derived/omni."""
     dataset_dir = Path(args.dataset_dir).expanduser().resolve()
     manifest_dir = (Path(args.manifest_dir).expanduser().resolve()
                     if args.manifest_dir else dataset_dir)

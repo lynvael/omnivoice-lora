@@ -1,6 +1,7 @@
 r"""Build a compact deploy dir: fp16 LLM + decode-only fp32 audio tokenizer.
 
-    python -m mita.model.build_compact_model --src models --dst models_compact [--force] [--verify]
+    python -m mita.model.build_compact_model --src artifacts/models/<build-id>/models \
+        --dst artifacts/models/<build-id>/models_compact [--force] [--verify]
 """
 
 import argparse
@@ -17,8 +18,13 @@ from pathlib import Path
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
-ROOT = Path(__file__).resolve().parents[2]
-VENDOR = ROOT / "vendor" / "OmniVoice"
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+
+ROOT = paths.repo_root()
+VENDOR = paths.vendor_root() / "OmniVoice"
 VENV_PY = VENDOR / ".venv" / "Scripts" / "python.exe"
 
 PARTIAL_SUFFIX = ".partial"
@@ -131,6 +137,12 @@ def preflight(args) -> dict:
         if not ok:
             die(f"{name}: {detail}")
 
+    src = (Path(args.src) if args.src else paths.current_full_model_dir()).resolve()
+    dst = (Path(args.dst) if args.dst else paths.current_build_root() / "models_compact").resolve()
+    if not args.verify:
+        reason = paths.protected_write_reason(dst)
+        check("dst is not a protected write target", reason is None, reason or str(dst))
+
     try:
         import safetensors  # noqa: F401
         import torch
@@ -142,8 +154,6 @@ def preflight(args) -> dict:
         py_detail = f"{sys.executable}: {type(e).__name__}: {e}"
     check("interpreter has torch+safetensors", have_torch, py_detail)
 
-    src = Path(args.src).resolve()
-    dst = Path(args.dst).resolve()
     check("src dir", src.is_dir(), str(src))
     check("src/dst do not overlap", not overlaps(src, dst),
           f"src={src} dst={dst}" + (" (dst would be written inside src)" if overlaps(src, dst) else ""))
@@ -763,10 +773,10 @@ def commit(ctx: dict) -> None:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--src", default="models",
-                    help="source model dir, read-only (default: %(default)s)")
-    ap.add_argument("--dst", default="models_compact",
-                    help="output model dir (default: %(default)s)")
+    ap.add_argument("--src", default=None,
+                    help="source model dir, read-only (default: current build full model dir)")
+    ap.add_argument("--dst", default=None,
+                    help="output model dir (default: <current build dir>/models_compact)")
     ap.add_argument("--force", action="store_true",
                     help="allow a non-empty --dst / delete a stale <dst>.partial")
     ap.add_argument("--verify", action="store_true",
@@ -803,8 +813,8 @@ def main() -> None:
         g = audio["by_prefix"][name]
         print(f"    dropped {name:<18} {g['keys']:>4} keys {g['params']:>12,} params")
     print("\nnext (vendor venv, from the repo root):")
-    print(f"  {VENV_PY} eval\\run_eval.py --variant merged_fp32 --instruct mita --model models")
-    print(f"  {VENV_PY} eval\\run_eval.py --variant merged_compact --instruct mita --model models_compact")
+    print(f"  {VENV_PY} eval\\run_eval.py --variant merged_fp32 --instruct mita --model {ctx['src']}")
+    print(f"  {VENV_PY} eval\\run_eval.py --variant merged_compact --instruct mita --model {ctx['dst']}")
     print("expect the 20 wav_sha256 values to be identical.")
 
 

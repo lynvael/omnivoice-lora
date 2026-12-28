@@ -12,6 +12,7 @@ import json
 import math
 import os
 import sys
+import types
 import wave
 from pathlib import Path
 
@@ -497,6 +498,11 @@ def test_metadata_json_safe_and_reproducible(tmp_path: Path) -> None:
     assert isinstance(encoded, str)
     assert meta["config"]["f0"] is True
     assert meta["config"]["speaker_dir"] == speaker_dir.as_posix()
+    assert meta["config"]["device"] == "cuda"
+    assert meta["safety"]["torch_device"] == "cuda"
+    assert meta["safety"]["cpu_fallback"] is False
+    assert meta["backends"]["speaker"]["device"] == "cuda"
+    assert meta["backends"]["nisqa"]["device"] == "cuda"
     assert meta["metric_keys"] == list(extended_audio.METRIC_KEYS)
     assert meta["safety"]["auto_downloads"] is False
     assert meta["safety"]["torch_load_weights_only"] is True
@@ -528,6 +534,61 @@ def test_metadata_json_safe_and_reproducible(tmp_path: Path) -> None:
     assert meta["backends"]["speaker"]["params"]["window_s"] == extended_speaker.SPEAKER_WINDOW_S
     assert meta["backends"]["nisqa"]["output_order"] == list(extended_mos.NISQA_METRIC_KEYS)
     assert meta == metrics.metadata()
+
+
+def _fake_torch_cuda(available) -> types.ModuleType:
+    module = types.ModuleType("torch")
+    module.cuda = types.SimpleNamespace(is_available=available)  # type: ignore[attr-defined]
+    return module
+
+
+def test_torch_cuda_status_requires_cuda(monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "torch", _fake_torch_cuda(lambda: False))
+    assert extended_common.torch_cuda_status() == ("cuda_unavailable", "cuda_unavailable")
+    monkeypatch.setitem(sys.modules, "torch", _fake_torch_cuda(lambda: True))
+    assert extended_common.torch_cuda_status() == ("ready", None)
+
+    def broken() -> bool:
+        raise RuntimeError("cuda check exploded")
+
+    monkeypatch.setitem(sys.modules, "torch", _fake_torch_cuda(broken))
+    status, reason = extended_common.torch_cuda_status()
+    assert status == "cuda_unavailable"
+    assert reason is not None and reason.startswith("cuda_check_failed:")
+
+
+def test_backends_fail_on_cuda_unavailable_without_cpu_fallback(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "torch", _fake_torch_cuda(lambda: False))
+    monkeypatch.setattr(extended_common, "missing_modules", lambda _names: [])
+
+    speaker_dir = tmp_path / "speaker"
+    (speaker_dir / "speaker_similarity" / "wavlm_large").mkdir(parents=True)
+    sv = speaker_dir / "speaker_similarity" / "wavlm_large_finetune.pth"
+    ssl = speaker_dir / "speaker_similarity" / "wavlm_large" / "wavlm_large.pt"
+    sv.write_bytes(b"sv")
+    ssl.write_bytes(b"ssl")
+
+    def good_fingerprint(path: Path):
+        digest = (
+            extended_speaker.SPEAKER_SV_WEIGHT_SHA256
+            if path == sv
+            else extended_speaker.SPEAKER_SSL_WEIGHT_SHA256
+        )
+        return {"sha256": digest, "size_bytes": 1}
+
+    speaker = extended_speaker.SpeakerBackend(speaker_dir, fingerprint=good_fingerprint)
+    assert speaker.preflight_error() == "unavailable:speaker:cuda_unavailable"
+    assert speaker.metadata()["status"] == "cuda_unavailable"
+
+    nisqa_dir = tmp_path / "nisqa"
+    (nisqa_dir / "src" / "nisqa").mkdir(parents=True)
+    (nisqa_dir / "src" / "weights").mkdir(parents=True)
+    (nisqa_dir / "src" / "nisqa" / "NISQA_lib.py").write_bytes(b"code")
+    (nisqa_dir / "src" / "weights" / "nisqa.tar").write_bytes(b"weights")
+    nisqa = extended_mos.NisqaBackend(nisqa_dir, fingerprint=lambda p: {"sha256": extended_mos.NISQA_WEIGHTS_SHA256})
+    monkeypatch.setattr(nisqa, "_verify_code", lambda: (True, None))
+    assert nisqa.preflight_error() == "unavailable:nisqa:cuda_unavailable"
+    assert nisqa.metadata()["status"] == "cuda_unavailable"
 
 
 def test_metadata_disabled_backends(tmp_path: Path) -> None:

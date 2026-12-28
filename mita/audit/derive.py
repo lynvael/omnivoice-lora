@@ -1,9 +1,9 @@
 """Derive a cleaned, policy-governed corpus view from an approved audit run.
 
 The derive step is read-only with respect to the source run, the canonical
-``data/dataset/`` manifest and all WAV files: it never copies audio, never edits
+``artifacts/inputs/dataset/`` manifest and all WAV files: it never copies audio, never edits
 the source manifest and never changes existing runs. A new derived run directory
-``runs/data_quality/<UTC>-derived/`` is created only with ``--yes``.
+``artifacts/runs/data_quality/<UTC>-derived/`` is created only with ``--yes``.
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ ALLOWED_TRAILING_REPLACEMENT_VALUES = {
 
 DEFAULT_POLICY: dict[str, Any] = {
     "schema_version": 1,
-    "audio_root": "data/dataset",
+    "audio_root": "artifacts/inputs/dataset",
     "teacher_policy": "follow_verdict",
     "preserve_split": True,
     "verdict_rules": {
@@ -1561,7 +1561,7 @@ def _render_report(plan: dict[str, Any], run_meta: dict[str, Any]) -> str:
 
     lines.append("## 8. Ограничения и следующие шаги")
     lines.append("")
-    lines.append("- Канонический `data/dataset/` и исходный запуск не изменены; WAV не копировались.")
+    lines.append("- Канонический `artifacts/inputs/dataset/` и исходный запуск не изменены; WAV не копировались.")
     lines.append(
         "- Аудио не редактировалось и не перегенерировалось; правки касаются только текста в manifest."
     )

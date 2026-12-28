@@ -1,13 +1,21 @@
 r"""Rebuild every deployable model artifact from one LoRA checkpoint or LoRA soup.
 
-    python -m mita.model.rebuild_models --checkpoint runs\mita_clean_run1\checkpoint-2400
-    python -m mita.model.rebuild_models --soup runs\mita_v1\soup-345 --yes --force
+    python -m mita.model.rebuild_models \
+        --checkpoint artifacts\runs\train\mita_clean_run1\checkpoint-2400
+    python -m mita.model.rebuild_models \
+        --soup artifacts\runs\train\mita_v1\soup-345 --build-id 20261226T000208Z-soup-345 --yes --force
 
 Dry-run by default (prints plan, writes nothing). --yes executes:
   models/ -> models_compact/ -> models_compact_pruned/ -> models_gguf/
-with models_compact/ removed after the prune. Existing outputs are only replaced with --force
-and are backed up + restored on failure. Local only: base resolution is offline (local dir or
-HF cache via snapshot_download(local_files_only=True)).
+with models_compact/ removed after the prune. It then copies the HF card
+(docs/hf/README.md -> <output_root>/README.md) and writes the private build.json with
+status "incomplete" (finalize it after packaging binaries; see mita.model.build_manifest).
+The default output root is artifacts/models/<build-id> (build id defaults to
+<UTC timestamp>-<source label>); --output-root overrides it. Existing outputs are only replaced
+with --force and are backed up + restored on failure. Promoted builds (referenced by a release
+record under artifacts/releases/) are refused even with --force: use a new build ID instead.
+Default logs go to artifacts/logs/model_builds/. Local only: base resolution is offline
+(local dir or HF cache via snapshot_download(local_files_only=True)).
 """
 
 import argparse
@@ -22,13 +30,16 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+from mita import paths
+from mita.model import build_manifest
+from mita.model.build_manifest import GGUF_FILES, MODELS_REQUIRED, PRUNED_REQUIRED
 from mita.train.merge_lora import base_refs_equivalent
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
-ROOT = Path(__file__).resolve().parents[2]
-VENDOR_PY = ROOT / "vendor" / "OmniVoice" / ".venv" / "Scripts" / "python.exe"
+ROOT = paths.repo_root()
+VENDOR_PY = paths.vendor_root() / "OmniVoice" / ".venv" / "Scripts" / "python.exe"
 DEFAULT_PYTHON = VENDOR_PY if VENDOR_PY.is_file() else Path(sys.executable)
 DEFAULT_BASE = "k2-fsa/OmniVoice"
 
@@ -36,38 +47,17 @@ MODELS = "models"
 COMPACT = "models_compact"
 PRUNED = "models_compact_pruned"
 GGUF = "models_gguf"
-GGUF_BASE_F16 = "omnivoice-mita-base-F16.gguf"
-GGUF_BASE_Q8 = "omnivoice-mita-base-Q8_0.gguf"
-GGUF_BASE_Q4 = "omnivoice-mita-base-Q4_K_M.gguf"
-GGUF_TOKENIZER = "omnivoice-mita-tokenizer-F32.gguf"
-GGUF_FILES = (GGUF_BASE_F16, GGUF_BASE_Q8, GGUF_BASE_Q4, GGUF_TOKENIZER)
 LEFTOVER_SUFFIXES = (".partial", ".old")
 BACKUP_PREFIX = ".rebuild_backup_"
+CARD_SOURCE_REL = Path("docs") / "hf" / "README.md"
 
 BASE_FILES = ("model.safetensors", "config.json", "audio_tokenizer/model.safetensors")
 ADAPTER_FILES = ("adapter_config.json", "adapter_model.safetensors")
-MODELS_REQUIRED = (
-    "config.json",
-    "model.safetensors",
-    "tokenizer.json",
-    "tokenizer_config.json",
-    "audio_tokenizer/config.json",
-    "audio_tokenizer/model.safetensors",
-)
-PRUNED_REQUIRED = (
-    "prune_meta.json",
-    "model.safetensors",
-    "config.json",
-    "tokenizer.json",
-    "tokenizer_config.json",
-    "audio_tokenizer/config.json",
-    "audio_tokenizer/model.safetensors",
-)
 QUANTIZE_CANDIDATES = (
-    ROOT / "vendor" / "omnivoice.cpp" / "build" / "quantize.exe",
-    ROOT / "vendor" / "omnivoice.cpp" / "build" / "quantize",
-    ROOT / "vendor" / "omnivoice.cpp" / "build" / "Release" / "quantize.exe",
-    ROOT / "vendor" / "omnivoice.cpp" / "build" / "cuda" / "quantize.exe",
+    paths.vendor_root() / "omnivoice.cpp" / "build" / "quantize.exe",
+    paths.vendor_root() / "omnivoice.cpp" / "build" / "quantize",
+    paths.vendor_root() / "omnivoice.cpp" / "build" / "Release" / "quantize.exe",
+    paths.vendor_root() / "omnivoice.cpp" / "build" / "cuda" / "quantize.exe",
 )
 
 
@@ -103,6 +93,21 @@ def overlaps(a: Path, b: Path) -> bool:
 def sibling_leftover_paths(path: Path) -> list[Path]:
     """Tool temp siblings for an output dir (build_compact_model / prune_text_vocab convention)."""
     return [Path(str(path) + suf) for suf in LEFTOVER_SUFFIXES]
+
+
+def managed_top_level_names() -> set[str]:
+    names = {MODELS, COMPACT, PRUNED, GGUF, "README.md", build_manifest.MANIFEST_FILENAME}
+    for base in (COMPACT, PRUNED, GGUF):
+        names.update(f"{base}{suffix}" for suffix in LEFTOVER_SUFFIXES)
+    return names
+
+
+def is_managed_top_level(name: str) -> bool:
+    return name in managed_top_level_names() or name.startswith(BACKUP_PREFIX)
+
+
+def entry_is_nonempty(entry: Path) -> bool:
+    return (not entry.is_dir()) or any(entry.iterdir())
 
 
 def existing_sibling_leftovers(path: Path) -> list[Path]:
@@ -496,6 +501,7 @@ def preflight(args) -> dict:
     check("--python has torch+safetensors+omnivoice", rt_ok, rt_detail)
 
     gguf_pythonpath: Path | None = None
+    gguf_detail = ""
     try:
         gguf_pythonpath, gguf_detail = resolve_gguf_pythonpath(args.gguf_pythonpath, python)
         gguf_ok, gguf_msg = True, f"{gguf_pythonpath} ({gguf_detail})"
@@ -513,19 +519,72 @@ def preflight(args) -> dict:
     check("quantize binary present", q_ok, q_msg)
     assert quantize is not None
 
-    output_root = Path(args.output_root).resolve() if args.output_root else ROOT
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    label = _slug(source.name)
+    build_id_arg = getattr(args, "build_id", None)
+    if build_id_arg is not None:
+        try:
+            build_id = paths.validate_build_id(build_id_arg)
+        except ValueError as e:
+            check("build_id is a safe slug", False, str(e))
+            raise RebuildError(f"build_id is a safe slug: {e}") from e
+        check("build_id is a safe slug", True, build_id)
+    else:
+        build_id = f"{stamp}-{label}"
+    if args.output_root:
+        output_root = Path(args.output_root).resolve()
+    else:
+        output_root = (paths.builds_root() / build_id).resolve()
     if output_root.exists() and not output_root.is_dir():
         check("output_root is dir or absent", False, f"{output_root} exists and is not a directory")
     check("output_root is dir or absent", True, str(output_root))
-    paths = {
+    try:
+        target_build_id = paths.validate_build_id(output_root.name)
+        check("output_root name is a safe build id", True, target_build_id)
+    except ValueError as e:
+        check("output_root name is a safe build id", False, str(e))
+        raise RebuildError(f"output_root name is a safe build id: {e}") from e
+    promoted_conflict = build_manifest.promoted_build_conflict(output_root)
+    check(
+        "output_root is not a promoted build",
+        promoted_conflict is None,
+        promoted_conflict or str(output_root),
+    )
+    protected_conflict = paths.protected_write_reason(output_root)
+    check(
+        "output_root is an allowed write target",
+        protected_conflict is None,
+        protected_conflict or str(output_root),
+    )
+    root_entries = (
+        sorted(output_root.iterdir(), key=lambda p: p.name) if output_root.is_dir() else []
+    )
+    unexpected_entries = sorted(p.name for p in root_entries if not is_managed_top_level(p.name))
+    if unexpected_entries:
+        check(
+            "output_root has only managed top-level entries",
+            False,
+            f"unexpected {unexpected_entries} in {output_root} — refusing even with --force; "
+            "move or remove them first",
+        )
+    check("output_root has only managed top-level entries", True, str(output_root))
+    card_source = paths.repo_root() / CARD_SOURCE_REL
+    check("card source exists", card_source.is_file(), str(card_source))
+    readme_path = output_root / "README.md"
+    manifest_file = output_root / build_manifest.MANIFEST_FILENAME
+    existing_target_dir = any(entry_is_nonempty(p) for p in root_entries)
+    output_paths = {
         "models": output_root / MODELS,
         "compact": output_root / COMPACT,
         "pruned": output_root / PRUNED,
         "gguf": output_root / GGUF,
     }
-    not_dir = [f"{key}={p}" for key, p in paths.items() if p.exists() and not p.is_dir()]
+    not_dir = [f"{key}={p}" for key, p in output_paths.items() if p.exists() and not p.is_dir()]
     check("output paths are dirs or absent", not not_dir, "; ".join(not_dir) if not_dir else str(output_root))
-    overlapping = [key for key, p in paths.items() if overlaps(p, source) or overlaps(p, base)]
+    output_file_paths = {"README.md": readme_path, "build.json": manifest_file}
+    not_file = [f"{name}={p}" for name, p in output_file_paths.items() if p.exists() and not p.is_file()]
+    check("output files are files or absent", not not_file, "; ".join(not_file) if not_file else str(output_root))
+    overlapping = [key for key, p in output_paths.items() if overlaps(p, source) or overlaps(p, base)]
     check(
         "outputs isolated from source/base",
         not overlapping,
@@ -533,9 +592,16 @@ def preflight(args) -> dict:
     )
 
     existing_reasons: list[str] = []
+    if existing_target_dir:
+        existing_reasons.append(
+            f"target build dir non-empty ({len(list(output_root.iterdir()))} entries)"
+        )
+    for name, p in output_file_paths.items():
+        if p.exists():
+            existing_reasons.append(f"{name} exists")
     states: dict[str, str] = {}
     for key, name in (("models", MODELS), ("pruned", PRUNED), ("gguf", GGUF)):
-        p = paths[key]
+        p = output_paths[key]
         if not p.exists():
             states[key] = "absent"
         elif not any(p.iterdir()):
@@ -543,7 +609,7 @@ def preflight(args) -> dict:
         else:
             states[key] = f"non-empty ({len(list(p.iterdir()))} entries)"
             existing_reasons.append(f"{name} non-empty")
-    compact = paths["compact"]
+    compact = output_paths["compact"]
     if compact.exists():
         if any(compact.iterdir()):
             states["compact"] = f"stale non-empty ({len(list(compact.iterdir()))} entries)"
@@ -554,9 +620,9 @@ def preflight(args) -> dict:
         states["compact"] = "absent"
     leftover_map = {
         "compact": existing_sibling_leftovers(compact),
-        "pruned": existing_sibling_leftovers(paths["pruned"]),
-        "gguf_sibling": existing_sibling_leftovers(paths["gguf"]),
-        "gguf_internal": gguf_internal_temp_files(paths["gguf"]),
+        "pruned": existing_sibling_leftovers(output_paths["pruned"]),
+        "gguf_sibling": existing_sibling_leftovers(output_paths["gguf"]),
+        "gguf_internal": gguf_internal_temp_files(output_paths["gguf"]),
     }
     if leftover_map["compact"]:
         existing_reasons.append(f"stale {COMPACT} leftovers {[p.name for p in leftover_map['compact']]}")
@@ -567,7 +633,7 @@ def preflight(args) -> dict:
     if leftover_map["gguf_internal"]:
         existing_reasons.append(
             f"stale {GGUF} temp files inside dir "
-            f"{[p.relative_to(paths['gguf']).as_posix() for p in leftover_map['gguf_internal']]}"
+            f"{[p.relative_to(output_paths['gguf']).as_posix() for p in leftover_map['gguf_internal']]}"
         )
     if existing_reasons and not args.force:
         check(
@@ -612,9 +678,11 @@ def preflight(args) -> dict:
             + ", ".join(str(p) for p in stale_backup_dirs)
         )
 
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    label = _slug(source.name)
-    log_dir = Path(args.log_dir).resolve() if args.log_dir else ROOT / "runs" / "model_builds" / f"{label}-{stamp}"
+    log_dir = (
+        Path(args.log_dir).resolve()
+        if args.log_dir
+        else paths.logs_root() / "model_builds" / f"{label}-{stamp}"
+    )
 
     run_base = f"{stamp}-{os.getpid()}"
     run_id = run_base
@@ -629,23 +697,13 @@ def preflight(args) -> dict:
         check("log dir is dir or absent", False, f"{log_dir} exists and is not a directory")
     check("log dir is dir or absent", True, str(log_dir))
     log_bad = []
+    if overlaps(log_dir, output_root):
+        log_bad.append(f"overlaps output_root {output_root}")
     if overlaps(log_dir, source) or overlaps(log_dir, base):
         log_bad.append("overlaps source/base")
-    for key, p in paths.items():
-        if log_dir == p or p in log_dir.parents:
-            log_bad.append(f"inside output {key}")
-    protected_temp: list[Path] = [backup_root, *stale_backup_dirs]
-    for p in (paths["compact"], paths["pruned"], paths["gguf"]):
-        protected_temp.extend(sibling_leftover_paths(p))
-    for q in protected_temp:
-        if overlaps(log_dir, q):
-            log_bad.append(f"overlaps managed temp/backup {q}")
-    try:
-        rel_log = log_dir.relative_to(output_root)
-        if rel_log.parts and rel_log.parts[0].startswith(BACKUP_PREFIX):
-            log_bad.append(f"inside backup dir pattern {rel_log.parts[0]}")
-    except ValueError:
-        pass
+    protected_log = paths.protected_write_reason(log_dir)
+    if protected_log:
+        log_bad.append(protected_log)
     check("log dir safe", not log_bad, f"{log_dir}" + (f" — {log_bad}" if log_bad else ""))
 
     ctx = {
@@ -664,15 +722,21 @@ def preflight(args) -> dict:
         "gguf_pythonpath": gguf_pythonpath,
         "quantize_binary": quantize,
         "output_root": output_root,
-        "models": paths["models"],
-        "compact": paths["compact"],
-        "pruned": paths["pruned"],
-        "gguf": paths["gguf"],
+        "models": output_paths["models"],
+        "compact": output_paths["compact"],
+        "pruned": output_paths["pruned"],
+        "gguf": output_paths["gguf"],
         "log_dir": log_dir,
         "backup_root": backup_root,
         "run_id": run_id,
         "force": bool(args.force),
         "yes": bool(args.yes),
+        "build_id": output_root.name,
+        "card_source": card_source,
+        "readme": readme_path,
+        "manifest_path": manifest_file,
+        "runtime_detail": rt_detail,
+        "gguf_detail": gguf_detail,
         "output_states": states,
         "output_notes": output_notes,
         "existing_outputs": existing_reasons,
@@ -699,6 +763,8 @@ def print_plan(ctx: dict) -> None:
         ("models_gguf", "gguf"),
     ):
         print(f"    {label:<22} {ctx[key]}  [{ctx['output_notes'][key]}]")
+    print(f"  README.md (card)      {ctx['readme']}  [copy of {ctx['card_source']}]")
+    print(f"  build.json            {ctx['manifest_path']}  [status incomplete; finalize after packaging]")
     print(f"  log dir: {ctx['log_dir']} (created on --yes)")
     print("steps:")
     for i, step in enumerate(ctx["steps"], 1):
@@ -860,6 +926,87 @@ def verify_outputs(ctx: dict) -> dict:
     return outputs
 
 
+def build_provenance(ctx: dict, *, base_sha256: str, base_bytes: int) -> dict:
+    """Incomplete-manifest provenance for a rebuild (facts verified in preflight/execute)."""
+    cfg = ctx["adapter_cfg"]
+    adapter_config = {
+        "r": cfg.get("r"),
+        "lora_alpha": cfg.get("lora_alpha"),
+        "target_modules": cfg.get("target_modules"),
+        "modules_to_save": cfg.get("modules_to_save"),
+        "base_model_name_or_path": cfg.get("base_model_name_or_path"),
+    }
+    repo, commit = build_manifest.hf_snapshot_identity(str(ctx["base_path"]))
+    source: dict = {
+        "kind": ctx["kind"],
+        "id": ctx["source"].name,
+        "available": True,
+        "path": str(ctx["source"]),
+        "sha256": ctx["adapter_sha256"],
+        "bytes": ctx["adapter_bytes"],
+        "adapter_config": adapter_config,
+        "recorded": {},
+        "verified": {
+            "adapter_sha256": ctx["adapter_sha256"],
+            "adapter_bytes": ctx["adapter_bytes"],
+            "adapter_config_sha256": ctx["adapter_config_sha256"],
+            "adapter_config_bytes": ctx["adapter_config_bytes"],
+        },
+    }
+    if ctx.get("soup_meta") is not None:
+        source["soup_meta"] = ctx["soup_meta"]
+    base = {
+        "spec": ctx["base_spec"],
+        "resolved_path": str(ctx["base_path"]),
+        "repo": repo,
+        "commit": commit,
+        "model_safetensors_sha256": base_sha256,
+        "model_safetensors_bytes": base_bytes,
+        "recorded": {},
+        "verified": {"model_safetensors_sha256": base_sha256, "model_safetensors_bytes": base_bytes},
+    }
+    transformations = {
+        "pipeline": [
+            {"step": "merge_lora", "tool": "mita.train.merge_lora", "record": "models/merge_meta.json"},
+            {
+                "step": "build_compact_model",
+                "tool": "mita.model.build_compact_model",
+                "record": "models_compact_pruned/compact_meta.json",
+            },
+            {
+                "step": "prune_text_vocab",
+                "tool": "mita.model.prune_text_vocab",
+                "record": "models_compact_pruned/prune_meta.json",
+            },
+            {"step": "convert_mita_gguf", "tool": "mita.gguf.convert_mita_gguf", "record": "models_gguf/"},
+            {"step": "hf_card", "tool": "docs/hf/README.md", "record": "README.md"},
+        ],
+        "settings": {"lora": adapter_config, "gguf_files": list(GGUF_FILES)},
+    }
+    tool_revisions = {
+        "python": sys.version.split()[0],
+        "runtime_probe": ctx.get("runtime_detail", ""),
+        "gguf_probe": ctx.get("gguf_detail", ""),
+        "gguf_pythonpath": str(ctx["gguf_pythonpath"]),
+        "quantize_binary": str(ctx["quantize_binary"]),
+        "tools": [
+            "mita.train.merge_lora",
+            "mita.model.build_compact_model",
+            "mita.model.prune_text_vocab",
+            "mita.gguf.convert_mita_gguf",
+        ],
+    }
+    return {
+        "status": "verified",
+        "origin": build_manifest.ORIGIN_REBUILD,
+        "source": source,
+        "base": base,
+        "transformations": transformations,
+        "tool_revisions": tool_revisions,
+        "limitations": [],
+    }
+
+
 def execute(ctx: dict, runner=None) -> dict:
     """Run the 5-step rebuild with backup/rollback and write rebuild_report.json."""
     run_tool = runner or run_tool_command
@@ -942,6 +1089,23 @@ def execute(ctx: dict, runner=None) -> dict:
             path.rmdir()
             pre_states[key] = "empty"
             print(f"  [clean] removed empty {path}")
+
+    def prepare_file(key: str, path: Path) -> None:
+        """Back up a managed top-level file (README.md / build.json) before replacing it."""
+        if path.exists() and not path.is_file():
+            raise RebuildError(f"{path} exists and is not a regular file")
+        touched.add(key)
+        if not path.exists():
+            pre_states[key] = "absent"
+            return
+        backup_root.mkdir(parents=True, exist_ok=True)
+        backup = backup_root / path.name
+        if backup.exists():
+            remove_path(backup)
+        os.replace(str(path), str(backup))
+        backups[key] = backup
+        pre_states[key] = "backed_up"
+        print(f"  [backup] {path} -> {backup}")
 
     def stash_leftovers(key: str, path: Path) -> None:
         """Move pre-existing sibling temp artifacts aside so rollback can restore them."""
@@ -1110,6 +1274,22 @@ def execute(ctx: dict, runner=None) -> dict:
         run_step(steps[4], _prepend_pythonpath(ctx["gguf_pythonpath"]))
 
         outputs = verify_outputs(ctx)
+
+        # Card + private incomplete manifest stay inside the rollback boundary until verified.
+        prepare_file("readme", ctx["readme"])
+        prepare_file("manifest_path", ctx["manifest_path"])
+        shutil.copyfile(ctx["card_source"], ctx["readme"])
+        card_sha, card_bytes = sha256_file_size(ctx["readme"])
+        manifest_files: dict[str, dict] = {}
+        for variant in (MODELS, PRUNED, GGUF):
+            for rel, entry in outputs[variant]["files"].items():
+                manifest_files[f"{variant}/{rel}"] = {"sha256": entry["sha256"], "bytes": entry["bytes"]}
+        manifest_files["README.md"] = {"sha256": card_sha, "bytes": card_bytes}
+        provenance = build_provenance(ctx, base_sha256=base_sha, base_bytes=base_bytes)
+        build_manifest.write_incomplete_manifest(ctx["output_root"], provenance=provenance, files=manifest_files)
+        report["readme"] = {"path": str(ctx["readme"]), "sha256": card_sha, "bytes": card_bytes}
+        report["build_manifest"] = str(ctx["manifest_path"])
+
         committed = True  # outputs verified: never roll back to deleted backups after this point
         report["outputs"] = outputs
         report["status"] = "ok"
@@ -1167,6 +1347,10 @@ def print_summary(report: dict) -> None:
         ms = out.get("model_safetensors")
         extra = f"; model.safetensors sha256 {ms['sha256']} ({ms['bytes']:,} B)" if ms else ""
         print(f"  {key}: {len(out['files'])} files, {out['total_bytes']:,} B{extra}")
+    if report.get("readme"):
+        print(f"  README.md: {report['readme']['path']} ({report['readme']['bytes']:,} B)")
+    if report.get("build_manifest"):
+        print(f"  build.json: {report['build_manifest']} (status incomplete; finalize after packaging binaries)")
     print(f"  report: {Path(report['log_dir']) / 'rebuild_report.json'}")
     print(f"  logs:   {report['log_dir']}")
 
@@ -1193,9 +1377,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="base model: HF repo id (offline cache) or local dir (default: %(default)s)",
     )
     ap.add_argument(
+        "--build-id",
+        default=None,
+        metavar="ID",
+        help="safe slug; default output root artifacts/models/<ID> "
+             "(default ID: <UTCtimestamp>-<source label>)",
+    )
+    ap.add_argument(
         "--output-root",
         default=None,
-        help="parent dir for models/, models_compact/, models_compact_pruned/, models_gguf/ (default: repo root)",
+        help="explicit parent dir for models/, models_compact/, models_compact_pruned/, "
+             "models_gguf/ (overrides --build-id; default: artifacts/models/<build-id>)",
     )
     ap.add_argument(
         "--python", default=str(DEFAULT_PYTHON), help="vendor python for torch/omnivoice steps (default: %(default)s)"
@@ -1209,7 +1401,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--log-dir",
         default=None,
-        help="dir for step logs + rebuild_report.json (default: runs/model_builds/<label>-<UTCtimestamp>)",
+        help="dir for step logs + rebuild_report.json "
+             "(default: artifacts/logs/model_builds/<label>-<UTCtimestamp>)",
     )
     ap.add_argument(
         "--yes", action="store_true", help="execute the rebuild (default is a dry-run plan; writes nothing)"

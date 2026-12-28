@@ -1,6 +1,6 @@
 """Stress suite: independent stress cases, text-path probe and RUAccent comparison.
 
-Artifacts are written under ``runs/data_quality/<run_id>/stress/`` (or an explicit new
+Artifacts are written under ``artifacts/runs/data_quality/<run_id>/stress/`` (or an explicit new
 ``--out`` run directory). Both modes write a self-contained suite folder:
 
     cases.jsonl        cases with markup formats A-E and expected stresses
@@ -23,6 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from mita import paths
 from mita.audit import __version__, artifacts
 from mita.audit.cases import stress_v1
 from mita.audit.cases.stress_v1 import ACUTE, FORMAT_DESCRIPTIONS, FORMATS
@@ -30,8 +31,8 @@ from mita.audit.inventory import display_path, resolve_repo_path
 from mita.audit.schema import SCHEMA_VERSION, sha256_file, utc_now
 from mita.audit.suites.common import (
     OFFLINE_ENV,
-    ROOT,
     TargetError,
+    resolve_model_path,
     resolve_runs_dir,
     run_worker_jsonl,
 )
@@ -39,15 +40,15 @@ from mita.audit.suites.common import resolve_target as resolve_target_common
 
 SUITE_DIR_NAME = "stress"
 SUITE_SLUG = "stress"
-VENDOR_PYTHON = ROOT / "vendor" / "OmniVoice" / ".venv" / "Scripts" / "python.exe"
-RUACCENT_PYTHON = ROOT / "vendor" / "ruaccent" / ".venv" / "Scripts" / "python.exe"
+VENDOR_PYTHON = paths.vendor_root() / "OmniVoice" / ".venv" / "Scripts" / "python.exe"
+RUACCENT_PYTHON = paths.vendor_root() / "ruaccent" / ".venv" / "Scripts" / "python.exe"
 RUACCENT_REVISION = "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855"
-RUACCENT_RESOURCES = ROOT / "vendor" / "ruaccent" / "resources" / RUACCENT_REVISION
+RUACCENT_RESOURCES = paths.vendor_root() / "ruaccent" / "resources" / RUACCENT_REVISION
 RUACCENT_MODEL_SIZE = "turbo3.1"
 RUACCENT_DEVICE = "CPU"
 BASE_SNAPSHOT_COMMIT = "3fc979d1cd72492cd679c5ac2611e0d7ac047ba1"
 BASE_SNAPSHOT_REL = Path("models--k2-fsa--OmniVoice") / "snapshots" / BASE_SNAPSHOT_COMMIT
-R32_ADAPTER_DEFAULT = ROOT / "runs" / "mita_clean_r32_run1" / "checkpoint-1200"
+R32_ADAPTER_DEFAULT = paths.runs_root() / "train" / "mita_clean_r32_run1" / "checkpoint-1200"
 AUDIO_DEMO_CASES = ("hom_dorogoy_a", "hom_dorogoy_b")
 AUDIO_MODEL_LABEL = "r16-2400"
 PROBE_TIMEOUT_S = 1800
@@ -110,7 +111,7 @@ def default_model_specs(
         {
             "label": "r16-2400",
             "role": "merged_full_r16_2400",
-            "path": ROOT / "models",
+            "path": paths.current_full_model_dir(),
             "adapter": None,
             "instruct_mode": "mita",
             "patched_instruct_mode": False,
@@ -259,7 +260,7 @@ def default_ruaccent_runner(requests: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def default_tts_runner(requests: list[dict[str, Any]], audio_dir: Path, params: dict[str, Any]) -> dict[str, Any]:
-    model_path = resolve_repo_path(params["model_path"])
+    model_path = resolve_model_path(params["model_path"])
     cmd = [
         str(VENDOR_PYTHON),
         "-B",
@@ -664,7 +665,7 @@ def build_generation_rows(
                 "manually_verified": case["manually_verified"],
                 "seed": AUDIO_PARAMS["seed"],
                 "model_label": AUDIO_MODEL_LABEL,
-                "model_path": display_path(resolve_repo_path(AUDIO_PARAMS["model_path"])),
+                "model_path": display_path(resolve_model_path(AUDIO_PARAMS["model_path"])),
                 "parameters": AUDIO_PARAMS,
             }
             if response is None:

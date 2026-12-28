@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from mita import paths
 from mita.distil import prepare_data as pd
 
 TEST_API_BASE = "https://api.example.test/v1"
@@ -109,6 +110,13 @@ class FakeApi:
 
 def _base_argv(source: Path, eval_path: Path, out_dir: Path, *extra: str) -> list[str]:
     return ["--source", str(source), "--eval", str(eval_path), "--out-dir", str(out_dir), *extra]
+
+
+def test_parser_defaults_point_to_artifacts_layout() -> None:
+    args = pd.build_parser().parse_args([])
+    assert args.source == str(paths.inputs_root() / "raw" / "finetune" / "manifest_train.jsonl")
+    assert args.out_dir == str(paths.inputs_root() / "distil")
+    assert args.eval == str(paths.eval_root() / "phrases.jsonl")
 
 
 def test_parse_env_text_quotes_comments_crlf_bom() -> None:

@@ -177,7 +177,7 @@ def build_plan() -> dict[str, Any]:
                     "role": "baseline",
                     "v1_0_status": "executed",
                     "notes": (
-                        "full merged models/ dir loaded as bfloat16; instruct 'mita' "
+                        "current build full merged model dir loaded as bfloat16; instruct 'mita' "
                         "(whitelist patched in memory)"
                     ),
                 },
@@ -195,7 +195,10 @@ def build_plan() -> dict[str, Any]:
                     "value": "r32-1200",
                     "role": "variant",
                     "v1_0_status": "planned",
-                    "notes": "base snapshot + runs/mita_clean_r32_run1/checkpoint-1200 LoRA adapter merged locally",
+                    "notes": (
+                        "base snapshot + artifacts/runs/train/mita_clean_r32_run1/checkpoint-1200 "
+                        "LoRA adapter merged locally"
+                    ),
                 },
             ],
         },

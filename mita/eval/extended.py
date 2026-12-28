@@ -5,12 +5,12 @@ pipeline are read-only inputs.  Both commands are dry-run by default; `--write`
 creates a brand new output directory outside the frozen/data trees.
 
     python -m mita.eval.extended measure \
-        --audio-dir eval/audio/<variant> --result eval/results/<variant>.json \
-        --phrases eval/phrases.jsonl --out runs/eval_v2/<name> [--write]
+        --audio-dir artifacts/runs/eval/audio/<variant> --result artifacts/runs/eval/results/<variant>.json \
+        --phrases eval/phrases.jsonl --out artifacts/runs/eval/<name> [--write]
 
     python -m mita.eval.extended compare \
-        --runs runs/eval_v2/<run> [runs/eval_v2/<run> ...] \
-        --baseline <variant> --out runs/eval_v2/<comparison> [--write]
+        --runs artifacts/runs/eval/<run> [artifacts/runs/eval/<run> ...] \
+        --baseline <variant> --out artifacts/runs/eval/<comparison> [--write]
 
 Measure validates one variant/seed render (generation_meta.json + <id>.wav +
 wer.per_phrase / sim.per_phrase from run_eval), computes CER micro (no spaces
@@ -37,12 +37,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+
 SCHEMA_VERSION = 1
 MEASURE_KIND = "eval_extended_measure"
 COMPARE_KIND = "eval_extended_compare"
 PROFILES_KIND = "eval_extended_profiles"
-ROOT = Path(__file__).resolve().parents[2]
-FROZEN_ROOTS = (ROOT / "eval", ROOT / "data")
+ROOT = paths.repo_root()
+FROZEN_ROOTS = (paths.eval_root(), paths.inputs_root())
 ALLOWED_PROFILE_SOURCES = ("game", "teacher")
 PROFILE_SPLIT = "dev"
 TIMESTAMP_KEYS = ("start_s", "end_s", "time_s")
@@ -896,7 +901,7 @@ def _validate_refs(refs_path: Path, result: dict) -> dict[str, Any]:
                 if not isinstance(audio_path, str) or not audio_path:
                     available = False
                     break
-                path_obj = Path(audio_path)
+                path_obj = paths.resolve_artifact_file(audio_path)
                 if not path_obj.is_file():
                     available = False
                     break

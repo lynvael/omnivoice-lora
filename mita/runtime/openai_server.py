@@ -1,9 +1,12 @@
-r"""OpenAI-compatible HTTP TTS server for the merged Mita model in ``models/`` (bfloat16, CUDA).
+r"""OpenAI-compatible HTTP TTS server for the current Mita full model (bfloat16, CUDA).
+
+``--model`` defaults to the current build full model dir from
+``artifacts/releases/current.json`` (``artifacts/models/<build-id>/models``).
 
 Run from the repo root with the vendored OmniVoice environment::
 
     vendor/OmniVoice/.venv/Scripts/python.exe -m mita.runtime.openai_server \
-        --model models --host 127.0.0.1 --port 8080 --device cuda:0
+        --model artifacts/models/<build-id>/models --host 127.0.0.1 --port 8080 --device cuda:0
 
 Endpoints:
     - ``GET /health`` -> ``{"status": "ok"}``
@@ -45,7 +48,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
-ROOT = Path(__file__).resolve().parents[2]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+
+ROOT = paths.repo_root()
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -231,8 +239,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="OpenAI-compatible HTTP TTS server for Mita in bfloat16.")
     parser.add_argument(
         "--model",
-        default="models",
-        help="Model directory; relative paths resolve against the repo root (default: models).",
+        default=None,
+        help="Model directory; relative paths resolve against the repo root "
+        "(default: current build full model dir from artifacts/releases/current.json).",
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
@@ -245,9 +254,12 @@ def main(argv: list[str] | None = None) -> None:
     import uvicorn
 
     args = parse_args(argv)
-    model_dir = Path(args.model)
-    if not model_dir.is_absolute():
-        model_dir = (ROOT / model_dir).resolve()
+    if args.model is None:
+        model_dir = paths.current_full_model_dir().resolve()
+    else:
+        model_dir = Path(args.model)
+        if not model_dir.is_absolute():
+            model_dir = (ROOT / model_dir).resolve()
     if not model_dir.is_dir():
         sys.exit(f"model dir not found: {model_dir}")
 

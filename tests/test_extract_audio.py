@@ -13,7 +13,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from mita.data import extract_audio as ea  # noqa: E402
 
 # Test vector reads from the already-copied data (not the game install).
-LOC1_TXT = PROJECT_ROOT / "data" / "raw" / "transcripts" / "ru" / "LocationDialogue Location1.txt"
+LOC1_TXT = PROJECT_ROOT / "artifacts" / "inputs" / "raw" / "transcripts" / "ru" / "LocationDialogue Location1.txt"
 
 
 class TestStripTrailingComment(unittest.TestCase):
@@ -124,7 +124,7 @@ class TestParseTranscript(unittest.TestCase):
     def test_line10_alignment(self):
         """Test vector: Location1 line 10 == 10.ogg, text 'Привет, я Мита!'."""
         if not LOC1_TXT.exists():
-            self.skipTest("data/raw/transcripts/ru not present — run mita/data/extract_audio.py first")
+            self.skipTest("artifacts/inputs/raw/transcripts/ru not present — run mita/data/extract_audio.py first")
         text = LOC1_TXT.read_text(encoding="utf-8-sig")
         line10 = ea.parse_transcript(text)[9]
         self.assertEqual(line10.line_no, 10)

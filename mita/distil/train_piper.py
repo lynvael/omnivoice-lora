@@ -5,8 +5,8 @@
 ----------
 1) Проверяет Piper-представление из ``build_views.py``: наличие
    ``metadata_train.csv`` и ``metadata_val.csv`` в ``--dataset-dir``
-   (по умолчанию ``data/piper``), WAV-файлов в ``--audio-dir`` (по умолчанию
-   ``data/dataset/audio``), целостность строк CSV и отсутствие пересечений
+   (по умолчанию ``artifacts/derived/piper``), WAV-файлов в ``--audio-dir`` (по умолчанию
+   ``artifacts/inputs/dataset/audio``), целостность строк CSV и отсутствие пересечений
    train/val по файлам и текстам.
 2) Локализует отдельный Python тренера (по умолчанию
    ``vendor/piper/.venv/Scripts/python.exe`` на Windows или
@@ -70,13 +70,15 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from mita import paths
+
 from .prepare_data import atomic_write_text, resolve_repo_path, utc_now_iso
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = paths.repo_root()
 
-DEFAULT_DATASET_DIR = "data/piper"
-DEFAULT_AUDIO_DIR = "data/dataset/audio"
-DEFAULT_RUN_DIR = "runs/distil_piper"
+DEFAULT_DATASET_DIR = str(paths.derived_root() / "piper")
+DEFAULT_AUDIO_DIR = str(paths.inputs_root() / "dataset" / "audio")
+DEFAULT_RUN_DIR = str(paths.runs_root() / "distil_piper")
 DEFAULT_VOICE_NAME = "mita-distil"
 DEFAULT_ESPEAK_VOICE = "ru"
 DEFAULT_SAMPLE_RATE = 22050

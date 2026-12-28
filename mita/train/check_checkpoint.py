@@ -1,7 +1,7 @@
 r"""Check a LoRA checkpoint is usable (files, config match, weights hash) before spending GPU time.
 
 Usage: vendor\OmniVoice\.venv\Scripts\python.exe mita\train\check_checkpoint.py
-       runs\mita_v1\checkpoint-600 [--render | --export DIR | --all RUN_DIR]
+       artifacts\runs\train\mita_v1\checkpoint-600 [--render | --export DIR | --all RUN_DIR]
 """
 
 import argparse
@@ -15,15 +15,21 @@ from pathlib import Path
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
-ROOT = Path(__file__).resolve().parents[2]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+
+ROOT = paths.repo_root()
 sys.path.insert(0, str(ROOT))
 
-TRAIN_CONFIG = ROOT / "configs" / "train_config_mita.json"
-PHRASES = ROOT / "eval" / "phrases.jsonl"
+TRAIN_CONFIG = paths.configs_root() / "train_config_mita.json"
+PHRASES = paths.eval_root() / "phrases.jsonl"
 REQUIRED_FILES = ("adapter_config.json", "adapter_model.safetensors", "tokenizer.json", "tokenizer_config.json")
 RESUME_FILES = ("optimizer.bin", "scheduler.bin")
 # generate.run() derives per-phrase seed = seed_base * 1000 + index; p05 is index 4,
-# so seed_base 1234 gives the frozen-eval seed 1234004 (matches eval/audio/base_mita_tag/p05.wav).
+# so seed_base 1234 gives the frozen-eval seed 1234004
+# (matches artifacts/runs/eval/audio/base_mita_tag/p05.wav).
 RENDER_SEED = 1234
 RENDER_PHRASE = "p05"
 RENDER_PHRASE_SEED = RENDER_SEED * 1000 + 4
@@ -132,7 +138,7 @@ def render(ckpt: Path, step: int) -> None:
 
     from mita.runtime.generate import run
 
-    render_dir = ROOT / "tmp" / f"check_{step}_render"
+    render_dir = paths.scratch_root() / f"check_{step}_render"
     if render_dir.exists():
         shutil.rmtree(render_dir)
     print(f"  rendering {RENDER_PHRASE} (seed_base {RENDER_SEED}, per-phrase seed {RENDER_PHRASE_SEED}) ...")
@@ -148,7 +154,7 @@ def render(ckpt: Path, step: int) -> None:
     if entry is None:
         die(f"{RENDER_PHRASE} not rendered")
     wav_src = render_dir / f"{RENDER_PHRASE}.wav"
-    wav_dst = ROOT / "tmp" / f"check_{step}.wav"
+    wav_dst = paths.scratch_root() / f"check_{step}.wav"
     shutil.copyfile(wav_src, wav_dst)
 
     audio, sr = sf.read(str(wav_dst), dtype="float64")

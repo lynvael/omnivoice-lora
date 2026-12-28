@@ -357,6 +357,7 @@ class SpeakerBackend:
         self._fingerprint = fingerprint
         self._model: Any = None
         self._torch: Any = None
+        self._device = common.TORCH_DEVICE
         self._loaded = False
         self._load_error: str | None = None
         self._pinned_cache: tuple[tuple[str, str], str | None] | None = None
@@ -391,6 +392,9 @@ class SpeakerBackend:
         missing = common.missing_modules(SPEAKER_REQUIRED_PACKAGES)
         if missing:
             return common.unavailable("speaker", f"package_missing:{','.join(missing)}")
+        cuda_status, cuda_reason = common.torch_cuda_status()
+        if cuda_status != "ready":
+            return common.unavailable("speaker", cuda_reason or cuda_status)
         return None
 
     def _load(self) -> bool:
@@ -417,9 +421,14 @@ class SpeakerBackend:
         except ImportError as exc:
             self._load_error = common.unavailable("speaker", f"package_missing:{common.exception_reason(exc)}")
             return False
+        cuda_status, cuda_reason = common.torch_cuda_status()
+        if cuda_status != "ready":
+            self._load_error = common.unavailable("speaker", cuda_reason or cuda_status)
+            return False
         try:
             expert = _make_wavlm_expert(torch, interfaces, wavlm_module, ssl_path)
             model = _build_ecapa_model(torch, ecapa_module, expert, sv_path)
+            model = model.to(self._device)
         except Exception as exc:
             self._load_error = common.failed("speaker", f"load_failed:{common.exception_reason(exc)}")
             return False
@@ -431,7 +440,7 @@ class SpeakerBackend:
     def _embed(self, wave16: np.ndarray) -> np.ndarray:
         torch = self._torch
         model = self._model
-        tensor = torch.from_numpy(np.ascontiguousarray(wave16, dtype=np.float32))
+        tensor = torch.from_numpy(np.ascontiguousarray(wave16, dtype=np.float32)).to(self._device)
         with torch.no_grad():
             output = model([tensor])[0]
         vector = output.detach().cpu().numpy().astype(np.float64).reshape(-1)
@@ -581,11 +590,13 @@ class SpeakerBackend:
         elif missing:
             status = "package_missing"
         else:
-            status = "ready"
+            cuda_status, _cuda_reason = common.torch_cuda_status()
+            status = "ready" if cuda_status == "ready" else cuda_status
         return {
             "enabled": self.speaker_dir is not None,
             "status": status,
             "dir": self.speaker_dir.as_posix() if self.speaker_dir is not None else None,
+            "device": self._device,
             "layouts": [list(layout) for layout in SPEAKER_LAYOUTS],
             "resolved_layout": resolved[0] if resolved is not None else None,
             "expected_weights_sha256": {

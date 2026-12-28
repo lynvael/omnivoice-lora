@@ -1,27 +1,44 @@
 #!/usr/bin/env bash
-# Publish the local Mita dataset (data/) to the PRIVATE Hugging Face DATASET
-# repository illeniumx/mita (as data/ inside that repo).
+# Publish the local Mita dataset inputs/views (artifacts/inputs/* and
+# artifacts/derived/*) to the PRIVATE Hugging Face DATASET repository
+# illeniumx/mita. The remote layout under data/ is preserved: each local
+# subtree is uploaded to its old remote path (e.g. artifacts/inputs/raw ->
+# data/raw, artifacts/derived/omni -> data/omni).
 #
 # !!! PRIVATE / PERSONAL DATA !!!
-# data/ contains the canonical dataset, derived views, distillation tooling and
-# raw source data under data/raw/ (game voice audio, transcripts, fine-tune
-# splits, manifests). Upload it ONLY to the private dataset repo below. NEVER
-# upload data/ to the model repo illeniumx/omnivoice-mita-lora - that repo is
-# for model artifacts only and is handled by scripts/publish_hf.sh.
+# artifacts/inputs/* and artifacts/derived/* contain the canonical dataset,
+# derived views and raw source data under artifacts/inputs/raw/ (game voice
+# audio, transcripts, fine-tune splits, manifests). Upload it ONLY to the
+# private dataset repo below. NEVER upload this data to the model repo
+# illeniumx/omnivoice-mita-lora - that repo is for model artifacts only and is
+# handled by scripts/publish_hf.sh.
 #
 # Usage:
 #   scripts/publish_data_hf.sh [--yes] [REPO_ID]
 #
 # Safe by default: without --yes the script validates local inputs and prints
-# the exact upload command; nothing is uploaded. With --yes it verifies auth,
-# refuses unless the target exists as a PRIVATE dataset repo, then uploads
-# data/ -> data/ (resumable and idempotent).
+# the exact upload commands; nothing is uploaded. With --yes it verifies auth,
+# refuses unless the target exists as a PRIVATE dataset repo, then uploads each
+# subtree to its remote path (folder uploads are resumable and idempotent).
 #
 # REPO_ID defaults to $HF_DATASET_REPO_ID if set, otherwise illeniumx/mita.
 # REPO_ID can also be passed as the optional positional argument.
 #
+# Local -> remote mapping (one upload per subtree):
+#   artifacts/inputs/raw        -> data/raw
+#   artifacts/inputs/dataset    -> data/dataset
+#   artifacts/inputs/expressive -> data/expressive
+#   artifacts/inputs/distil     -> data/distil
+#   artifacts/inputs/eval       -> data/eval
+#   artifacts/derived/omni      -> data/omni
+#   artifacts/derived/omni_v2   -> data/omni_v2
+#   artifacts/derived/piper     -> data/piper
+# Never uploaded: artifacts/runs/, artifacts/models/, artifacts/cache/,
+# artifacts/scratch/, artifacts/logs/, artifacts/releases/, scripts/, eval/,
+# vendor/, .venv/.
+#
 # Safety guards:
-#   - Refuses to upload if any .env / .env.* file exists under data/.
+#   - Refuses to upload if any .env / .env.* file exists under the local sources.
 #   - Always passes --exclude '.env' --exclude '**/.env' as defense-in-depth.
 #   - Only ever uses --repo-type dataset; never targets a model repo.
 #   - Refuses to target illeniumx/omnivoice-mita-lora (the model repo).
@@ -38,20 +55,32 @@ set -euo pipefail
 DEFAULT_REPO_ID="illeniumx/mita"
 MODEL_REPO_ID="illeniumx/omnivoice-mita-lora"
 REPO_TYPE="dataset"
-LOCAL_PATH="data"
-PATH_IN_REPO="data"
 COMMIT_MESSAGE="Upload Mita dataset (private)"
+
+# Local subtree -> remote path inside the dataset repo (old remote layout).
+MAPPINGS=(
+  "artifacts/inputs/raw:data/raw"
+  "artifacts/inputs/dataset:data/dataset"
+  "artifacts/inputs/expressive:data/expressive"
+  "artifacts/inputs/distil:data/distil"
+  "artifacts/inputs/eval:data/eval"
+  "artifacts/derived/omni:data/omni"
+  "artifacts/derived/omni_v2:data/omni_v2"
+  "artifacts/derived/piper:data/piper"
+)
 
 usage() {
   cat <<'EOF'
 Usage: scripts/publish_data_hf.sh [--yes] [REPO_ID]
 
-Upload the local data/ folder (game voice audio, transcripts, fine-tune and
-distillation splits, manifests; personal/private data) to the PRIVATE Hugging
-Face DATASET repo (default: illeniumx/mita) as data/ inside that repo.
+Upload the local Mita dataset folders (artifacts/inputs/* and
+artifacts/derived/*: game voice audio, transcripts, fine-tune and distillation
+splits, derived views; personal/private data) to the PRIVATE Hugging Face
+DATASET repo (default: illeniumx/mita), preserving the remote layout under
+data/ inside that repo.
 
 Without --yes the script only validates local inputs and prints the exact
-upload command that would run. Pass --yes to verify auth, verify the target
+upload commands that would run. Pass --yes to verify auth, verify the target
 exists as a PRIVATE dataset repo, and upload.
 
 This script NEVER uploads to the model repo illeniumx/omnivoice-mita-lora.
@@ -64,11 +93,22 @@ Options:
   --yes      Perform the upload. Without it, dry-run only.
   -h, --help Show this help.
 
-Upload layout:
-  data/ -> data/ (inside the dataset repo)
+Upload layout (local -> remote, one upload per subtree):
+  artifacts/inputs/raw        -> data/raw
+  artifacts/inputs/dataset    -> data/dataset
+  artifacts/inputs/expressive -> data/expressive
+  artifacts/inputs/distil     -> data/distil
+  artifacts/inputs/eval       -> data/eval
+  artifacts/derived/omni      -> data/omni
+  artifacts/derived/omni_v2   -> data/omni_v2
+  artifacts/derived/piper     -> data/piper
+
+Never uploaded: artifacts/runs/, artifacts/models/, artifacts/cache/,
+artifacts/scratch/, artifacts/logs/, artifacts/releases/, scripts/, eval/,
+vendor/, .venv/.
 
 Safety:
-  - Refuses to upload if any .env or .env.* file exists under data/.
+  - Refuses to upload if any .env or .env.* file exists under the local sources.
   - Always excludes '.env' and '**/.env' via hf upload --exclude.
   - Refuses if the target dataset repo does not exist or is public.
   - Always uses --repo-type dataset; model repos are never touched.
@@ -130,7 +170,7 @@ fi
 REPO_ID_LC="$(printf '%s' "$REPO_ID" | tr '[:upper:]' '[:lower:]')"
 if [ "$REPO_ID_LC" = "$MODEL_REPO_ID" ]; then
   echo "ERROR: '$REPO_ID' is the model repo id; refusing." >&2
-  echo "This script only publishes data/ to the private DATASET repo (default: $DEFAULT_REPO_ID)." >&2
+  echo "This script only publishes dataset inputs/views to the private DATASET repo (default: $DEFAULT_REPO_ID)." >&2
   exit 2
 fi
 
@@ -140,37 +180,53 @@ cd "$ROOT"
 
 # --- Local input validation -------------------------------------------------
 
-if [ ! -d "$LOCAL_PATH" ]; then
-  echo "ERROR: missing directory: $LOCAL_PATH/ (expected under $ROOT)" >&2
-  echo "Nothing was uploaded." >&2
+MISSING=0
+for mapping in "${MAPPINGS[@]}"; do
+  src="${mapping%%:*}"
+  if [ ! -d "$src" ]; then
+    echo "ERROR: missing directory: $src/ (expected under $ROOT)" >&2
+    MISSING=1
+    continue
+  fi
+  first_file="$(find "$src" -type f -print -quit 2>/dev/null || true)"
+  if [ -z "$first_file" ]; then
+    echo "ERROR: $src/ contains no files; refusing to upload." >&2
+    MISSING=1
+  fi
+done
+if [ "$MISSING" -ne 0 ]; then
+  echo "ERROR: required dataset inputs are missing or empty; nothing was uploaded." >&2
   exit 1
 fi
 
-FIRST_FILE="$(find "$LOCAL_PATH" -type f -print -quit 2>/dev/null || true)"
-if [ -z "$FIRST_FILE" ]; then
-  echo "ERROR: $LOCAL_PATH/ contains no files; refusing to upload." >&2
-  echo "Nothing was uploaded." >&2
-  exit 1
-fi
-
-ENV_FILES="$(find "$LOCAL_PATH" \( -iname '.env' -o -iname '.env.*' \) -print 2>/dev/null | sort)"
-if [ -n "$ENV_FILES" ]; then
-  echo "ERROR: refusing to upload: env file(s) found under $LOCAL_PATH/:" >&2
-  printf '%s\n' "$ENV_FILES" | sed 's/^/  /' >&2
-  echo "Move secrets out of $LOCAL_PATH/ (e.g. keep .env in the repo root) and re-run." >&2
-  echo "Nothing was uploaded." >&2
-  exit 1
-fi
-
-for expected in dataset omni piper raw distil raw/manifest.jsonl; do
-  if [ ! -e "$LOCAL_PATH/$expected" ]; then
-    echo "WARN: expected entry not found: $LOCAL_PATH/$expected (continuing)" >&2
+for mapping in "${MAPPINGS[@]}"; do
+  src="${mapping%%:*}"
+  env_files="$(find "$src" \( -iname '.env' -o -iname '.env.*' \) -print 2>/dev/null | sort)"
+  if [ -n "$env_files" ]; then
+    echo "ERROR: refusing to upload: env file(s) found under $src/:" >&2
+    printf '%s\n' "$env_files" | sed 's/^/  /' >&2
+    echo "Move secrets out of the dataset folders (e.g. keep .env in the repo root) and re-run." >&2
+    echo "Nothing was uploaded." >&2
+    exit 1
   fi
 done
 
-FILE_COUNT="$(find "$LOCAL_PATH" -type f | wc -l | tr -d '[:space:]')"
-DATA_SIZE="$(du -sh "$LOCAL_PATH" 2>/dev/null | awk '{print $1}' || true)"
-DATA_SIZE="${DATA_SIZE:-?}"
+if [ ! -f artifacts/inputs/raw/manifest.jsonl ]; then
+  echo "WARN: expected entry not found: artifacts/inputs/raw/manifest.jsonl (continuing)" >&2
+fi
+
+# Warn about artifact subtrees that are intentionally not uploaded.
+for base in artifacts/inputs artifacts/derived; do
+  [ -d "$base" ] || continue
+  for entry in "$base"/*; do
+    [ -e "$entry" ] || continue
+    entry="${entry%/}"
+    case "$entry" in
+      artifacts/inputs/raw|artifacts/inputs/dataset|artifacts/inputs/expressive|artifacts/inputs/distil|artifacts/inputs/eval|artifacts/derived/omni|artifacts/derived/omni_v2|artifacts/derived/piper) ;;
+      *) echo "WARN: not in upload map, skipped: $entry" >&2 ;;
+    esac
+  done
+done
 
 # --- Locate Python and the Hugging Face CLI --------------------------------
 
@@ -224,12 +280,14 @@ run_hf() {
 }
 
 print_upload_cmd() {
+  local src="$1"
+  local dst="$2"
   if [ "$HF_BACKEND" = "bin" ]; then
     printf '  "%s" upload "%s" "%s" "%s" --repo-type %s --private --commit-message "%s" --exclude "%s" --exclude "%s"\n' \
-      "$HF_BIN" "$REPO_ID" "$LOCAL_PATH" "$PATH_IN_REPO" "$REPO_TYPE" "$COMMIT_MESSAGE" ".env" "**/.env"
+      "$HF_BIN" "$REPO_ID" "$src" "$dst" "$REPO_TYPE" "$COMMIT_MESSAGE" ".env" "**/.env"
   else
     printf '  "%s" -m huggingface_hub.cli.hf upload "%s" "%s" "%s" --repo-type %s --private --commit-message "%s" --exclude "%s" --exclude "%s"\n' \
-      "$PY" "$REPO_ID" "$LOCAL_PATH" "$PATH_IN_REPO" "$REPO_TYPE" "$COMMIT_MESSAGE" ".env" "**/.env"
+      "$PY" "$REPO_ID" "$src" "$dst" "$REPO_TYPE" "$COMMIT_MESSAGE" ".env" "**/.env"
   fi
 }
 
@@ -249,6 +307,13 @@ print_repo_private_cmd() {
   fi
 }
 
+TOTAL_FILES=0
+for mapping in "${MAPPINGS[@]}"; do
+  src="${mapping%%:*}"
+  n="$(find "$src" -type f | wc -l | tr -d '[:space:]')"
+  TOTAL_FILES=$((TOTAL_FILES + n))
+done
+
 echo "Python : $PY (huggingface_hub $HUB_VERSION)"
 if [ "$HF_BACKEND" = "bin" ]; then
   echo "CLI    : $HF_BIN"
@@ -256,19 +321,29 @@ else
   echo "CLI    : $PY -m huggingface_hub.cli.hf"
 fi
 echo "Repo   : $REPO_ID [type: $REPO_TYPE, must be PRIVATE]"
-echo "Data   : $LOCAL_PATH/ -> $PATH_IN_REPO/ ($FILE_COUNT files, $DATA_SIZE)"
+echo "Sources: ${#MAPPINGS[@]} subtrees, $TOTAL_FILES files -> $REPO_TYPE repo data/*"
+for mapping in "${MAPPINGS[@]}"; do
+  src="${mapping%%:*}"
+  dst="${mapping#*:}"
+  n="$(find "$src" -type f | wc -l | tr -d '[:space:]')"
+  sz="$(du -sh "$src" 2>/dev/null | awk '{print $1}' || true)"
+  sz="${sz:-?}"
+  echo "  $src/ ($n files, $sz) -> $dst/"
+done
 echo
 
 if [ "$YES" -ne 1 ]; then
   echo "Mode   : DRY RUN - no upload. Pass --yes to upload."
   echo
   echo "Run from: $ROOT"
-  echo "Upload command:"
-  print_upload_cmd
+  echo "Upload commands:"
+  for mapping in "${MAPPINGS[@]}"; do
+    print_upload_cmd "${mapping%%:*}" "${mapping#*:}"
+  done
   echo
   echo "With --yes the script first verifies auth and that $REPO_ID exists as a PRIVATE dataset repo."
-  echo "Safety : no .env under $LOCAL_PATH/; CLI excludes .env and **/.env; refuses missing/public repos; --repo-type dataset only."
-  echo "Private: $LOCAL_PATH/ is game voice audio/transcripts - personal/private only."
+  echo "Safety : no .env under the local sources; CLI excludes .env and **/.env; refuses missing/public repos; --repo-type dataset only."
+  echo "Private: dataset inputs/views are game voice audio/transcripts - personal/private only."
   echo "         NEVER upload to model repo $MODEL_REPO_ID (see scripts/publish_hf.sh)."
   echo "Dry run complete. Nothing was uploaded."
   exit 0
@@ -347,17 +422,24 @@ echo
 
 # --- Upload ----------------------------------------------------------------
 
-echo "Uploading $LOCAL_PATH/ -> $REPO_ID:$PATH_IN_REPO/ ..."
-print_upload_cmd
-if ! run_hf upload "$REPO_ID" "$LOCAL_PATH" "$PATH_IN_REPO" \
-    --repo-type "$REPO_TYPE" \
-    --private \
-    --commit-message "$COMMIT_MESSAGE" \
-    --exclude ".env" \
-    --exclude "**/.env"; then
-  echo "ERROR: upload failed for $LOCAL_PATH/ -> $REPO_ID:$PATH_IN_REPO/." >&2
-  echo "Re-run with --yes to resume (folder uploads are resumable and idempotent)." >&2
-  exit 1
-fi
-echo
-echo "DONE: uploaded $LOCAL_PATH/ to private dataset repo $REPO_ID (as $PATH_IN_REPO/)"
+TOTAL="${#MAPPINGS[@]}"
+INDEX=0
+for mapping in "${MAPPINGS[@]}"; do
+  SRC="${mapping%%:*}"
+  DST="${mapping#*:}"
+  INDEX=$((INDEX + 1))
+  echo "[$INDEX/$TOTAL] upload $SRC/ -> $REPO_ID:$DST/ ..."
+  print_upload_cmd "$SRC" "$DST"
+  if ! run_hf upload "$REPO_ID" "$SRC" "$DST" \
+      --repo-type "$REPO_TYPE" \
+      --private \
+      --commit-message "$COMMIT_MESSAGE" \
+      --exclude ".env" \
+      --exclude "**/.env"; then
+    echo "ERROR: upload failed for $SRC/ -> $REPO_ID:$DST/." >&2
+    echo "Re-run with --yes to resume (folder uploads are resumable and idempotent)." >&2
+    exit 1
+  fi
+  echo
+done
+echo "DONE: uploaded dataset subtrees to private dataset repo $REPO_ID (under data/)"

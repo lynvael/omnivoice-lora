@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from mita import paths
 from mita.distil import generate_phrases as gp
 
 TEST_API_BASE = "https://api.example.test/v1"
@@ -224,6 +225,16 @@ def _argv(eval_path: Path, exclude_path: Path, out_path: Path, *extra: str) -> l
         str(exclude_path),
         *extra,
     ]
+
+
+def test_parser_defaults_point_to_artifacts_layout() -> None:
+    args = gp.build_parser().parse_args([])
+    assert args.out == str(paths.inputs_root() / "distil" / "long" / "source_phrases.jsonl")
+    assert args.eval == str(paths.eval_root() / "phrases.jsonl")
+    assert gp.DEFAULT_EXCLUDES == (
+        str(paths.inputs_root() / "raw" / "finetune" / "manifest_train.jsonl"),
+        str(paths.inputs_root() / "distil" / "texts" / "phrases.jsonl"),
+    )
 
 
 def test_resolve_api_key_and_base_priority_with_fallback() -> None:

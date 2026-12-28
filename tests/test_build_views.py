@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from mita import paths
 from mita.data import build_views as bv
 
 
@@ -99,6 +100,14 @@ def _args(dataset: Path, eval_path: Path, omni: Path, piper: Path, *extra: str) 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def test_cli_defaults_point_to_artifacts_layout() -> None:
+    args = bv.build_parser().parse_args([])
+    assert Path(args.dataset_dir) == paths.inputs_root() / "dataset"
+    assert Path(args.omni_dir) == paths.derived_root() / "omni"
+    assert Path(args.piper_dir) == paths.derived_root() / "piper"
+    assert Path(args.eval) == paths.eval_root() / "phrases.jsonl"
 
 
 def test_build_views_happy_path_outputs_and_fields(tmp_path: Path) -> None:

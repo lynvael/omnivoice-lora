@@ -1,12 +1,15 @@
 r"""Qualify omnivoice.cpp GGUF variants on the 20 frozen eval phrases (WER + SIM).
 
 Usage (vendor venv): python mita/eval/eval_gguf.py --variant gguf_q8_0 --base-gguf <base.gguf> --codec-gguf <codec.gguf>
+Defaults to the CUDA package binary of the current release build and --device CUDA0; a missing
+default CUDA binary fails loudly (pass --tts-bin/--device explicitly for another backend/package).
 Also: --skip-render (reuse verified audio) or --adopt-wavs <dir>; failed WER/SIM stages are fatal.
 """
 
 import argparse
 import hashlib
 import json
+import platform
 import shutil
 import subprocess
 import sys
@@ -17,13 +20,20 @@ from pathlib import Path
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
-ROOT = Path(__file__).resolve().parents[2]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+from mita.eval import eval_guard  # noqa: E402
+
+ROOT = paths.repo_root()
 sys.path.insert(0, str(ROOT))
 
-PROJECT_PYTHON = ROOT / ".venv" / "Scripts" / "python.exe"
-DEFAULT_TTS_BIN = ROOT / "vendor" / "omnivoice.cpp" / "build" / "omnivoice-tts.exe"
-DEFAULT_PHRASES = ROOT / "eval" / "phrases.jsonl"
-FROZEN = ROOT / "eval" / "frozen.json"
+PROJECT_PYTHON = paths.venv_root() / "Scripts" / "python.exe"
+DEFAULT_DEVICE = "CUDA0"
+EXE_SUFFIX = ".exe" if sys.platform == "win32" else ""
+DEFAULT_PHRASES = paths.eval_root() / "phrases.jsonl"
+FROZEN = paths.eval_root() / "frozen.json"
 
 from mita.runtime.generate import sanity_flags  # noqa: E402
 
@@ -31,6 +41,50 @@ from mita.runtime.generate import sanity_flags  # noqa: E402
 def die(msg: str) -> None:
     print(f"ABORT: {msg}", file=sys.stderr)
     sys.exit(1)
+
+
+def package_platform_name() -> str:
+    plat = {"win32": "windows", "linux": "linux", "darwin": "macos"}.get(sys.platform, sys.platform)
+    machine = platform.machine().lower()
+    arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(machine, machine)
+    return f"{plat}-{arch}"
+
+
+def default_tts_bin() -> Path | None:
+    """Default CUDA omnivoice-tts binary inside the current release build package."""
+    try:
+        package_dir = paths.current_package_dir()
+    except paths.ReleasePointerError:
+        return None
+    return package_dir / package_platform_name() / "cuda" / f"omnivoice-tts{EXE_SUFFIX}"
+
+
+def resolve_tts_bin(explicit: str | None) -> Path:
+    """Resolve explicit or default CUDA tts binary; fail loudly when missing (no Vulkan/CPU fallback)."""
+    if explicit is None:
+        default = default_tts_bin()
+        if default is None:
+            die(
+                "no default CUDA tts binary: release pointer is missing or invalid "
+                f"({paths.current_release_path()}) — pass --tts-bin <path> and --device <device> explicitly"
+            )
+        explicit = str(default)
+    tts_bin = Path(explicit)
+    if not tts_bin.is_file():
+        expected_default = default_tts_bin()
+        if expected_default is not None and tts_bin == expected_default:
+            die(
+                f"default CUDA tts binary not found: {tts_bin} — "
+                "build/package the CUDA binary (python -m mita.build.build_omnivoice_cpp --cuda "
+                "--package artifacts/models/<new-build-id>/build/<platform>-<arch>/cuda) "
+                "or pass --tts-bin <path> and --device <device> explicitly"
+            )
+        die(f"tts binary not found: {tts_bin} — pass --tts-bin <path> and --device <device> explicitly")
+    return tts_bin
+
+
+def device_backend(device: str) -> str:
+    return device.rstrip("0123456789").strip().lower() or "unknown"
 
 
 def sha256_file(p: Path) -> str:
@@ -157,7 +211,12 @@ def build_gen_meta(rows, phrases_path: Path, base_gguf: Path, codec_gguf: Path,
                    "postprocess": "CLI default (peak-normalised to 0.5)",
                    "guidance_scale": "CLI default 2.0 (no flag exists)",
                    "t_shift": "CLI default 0.1 (no flag exists)"},
-        "renderer": {"kind": "omnivoice.cpp CLI (one process per phrase)", "device": device, **rt},
+        "renderer": {
+            "kind": "omnivoice.cpp CLI (one process per phrase)",
+            "backend": device_backend(device),
+            "device": device,
+            **rt,
+        },
         "model": {
             "base_gguf": str(base_gguf.resolve()), "base_sha256": sha256_file(base_gguf),
             "base_bytes": base_gguf.stat().st_size,
@@ -198,7 +257,7 @@ def verify_existing(gen_meta: dict, audio_dir: Path, rows, base_gguf: Path, code
 
 
 def adopt_wavs(src_dir: Path, audio_dir: Path, rows, phrases_path: Path, variant: str) -> dict:
-    """Adopt pre-existing reference wavs into eval/audio/<variant>/ with provenance meta."""
+    """Adopt pre-existing reference wavs into artifacts/runs/eval/audio/<variant>/ with provenance meta."""
     import numpy as np
     import soundfile as sf
 
@@ -260,7 +319,7 @@ def stage_wer(phrases_path: Path, audio_dir: Path, results_dir: Path, variant: s
     log_path.parent.mkdir(parents=True, exist_ok=True)
     if wer_json.exists():
         wer_json.unlink()  # no stale wer.json may survive a failed run
-    cmd = [str(PROJECT_PYTHON), str(ROOT / "mita" / "eval" / "wer.py"),
+    cmd = [str(PROJECT_PYTHON), str(paths.repo_root() / "mita" / "eval" / "wer.py"),
            "--phrases", str(phrases_path), "--audio-dir", str(audio_dir),
            "--out", str(wer_json), "--variant", variant]
     if limit > 0:
@@ -301,7 +360,7 @@ def wer_verdict(wer: dict) -> str:
 
 
 def update_gguf_index(results_dir: Path, merged: dict) -> None:
-    """GGUF-only index; eval/results/index.json is never touched here."""
+    """GGUF-only index; artifacts/runs/eval/results/index.json is never touched here."""
     index_path = results_dir / "gguf_index.json"
     index = json.loads(index_path.read_text(encoding="utf-8")) if index_path.is_file() else []
     wer = merged.get("wer") or {}
@@ -338,15 +397,26 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--variant", required=True)
     ap.add_argument("--base-gguf", default=None, help="LLM GGUF (required unless --adopt-wavs)")
     ap.add_argument("--codec-gguf", default=None, help="tokenizer GGUF, F32 (required unless --adopt-wavs)")
-    ap.add_argument("--tts-bin", default=str(DEFAULT_TTS_BIN))
+    default_bin = default_tts_bin()
+    ap.add_argument(
+        "--tts-bin",
+        default=str(default_bin) if default_bin is not None else None,
+        help="omnivoice-tts binary (default: CUDA package binary under the current release build; "
+             "pass --tts-bin and --device explicitly to use another backend/package)",
+    )
     ap.add_argument("--phrases", default=str(DEFAULT_PHRASES))
-    ap.add_argument("--out-dir", default=str(ROOT / "eval" / "audio"))
-    ap.add_argument("--results-dir", default=str(ROOT / "eval" / "results"))
+    ap.add_argument("--out-dir", default=str(paths.eval_outputs_root() / "audio"))
+    ap.add_argument("--results-dir", default=str(paths.eval_outputs_root() / "results"))
     ap.add_argument("--steps", type=int, default=64)
     ap.add_argument("--seed", type=int, default=1234, help="seed base; per-phrase seed = seed*1000+i")
     ap.add_argument("--lang", default="ru")
     ap.add_argument("--instruct", default="mita")
-    ap.add_argument("--device", default="Vulkan0", help="omnivoice-tts.exe compute device (ggml)")
+    ap.add_argument(
+        "--device",
+        default=DEFAULT_DEVICE,
+        help="omnivoice-tts compute device (ggml; default CUDA0 for the CUDA package; "
+             "pass Vulkan0/CPU explicitly only if intended)",
+    )
     ap.add_argument("--torch-device", default="cuda:0",
                     help="torch device for the SIM stage (mita.eval.speaker_sim), NOT the CLI device")
     ap.add_argument("--limit", type=int, default=0)
@@ -364,10 +434,28 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = build_parser().parse_args()
-    variant = args.variant
+    try:
+        variant = eval_guard.validate_variant(args.variant)
+    except ValueError as e:
+        die(str(e))
     phrases_path = Path(args.phrases)
-    audio_dir = Path(args.out_dir) / variant
-    results_dir = Path(args.results_dir)
+    try:
+        out_dir = eval_guard.ensure_writable(Path(args.out_dir), label="--out-dir")
+        results_dir = eval_guard.ensure_writable(Path(args.results_dir), label="--results-dir")
+        audio_dir = eval_guard.ensure_within(out_dir, out_dir / variant, label="audio dir")
+        eval_guard.ensure_writable(audio_dir, label="audio dir")
+        derived = {
+            "result JSON": results_dir / f"{variant}.json",
+            "WER JSON": results_dir / f"{variant}.wer.json",
+            "WER log": results_dir / "logs" / f"{variant}.wer.log",
+            "render log": results_dir / "logs" / f"{variant}.render.log",
+            "gguf index": results_dir / "gguf_index.json",
+        }
+        for label, path in derived.items():
+            eval_guard.ensure_within(results_dir, path, label=label)
+            eval_guard.ensure_writable(path, label=label)
+    except eval_guard.EvalPathError as e:
+        die(str(e))
     results_dir.mkdir(parents=True, exist_ok=True)
     out_path = results_dir / f"{variant}.json"
 
@@ -396,9 +484,7 @@ def main() -> None:
         for p in (base_gguf, codec_gguf):
             if not p.is_file():
                 die(f"missing GGUF: {p}")
-        tts_bin = Path(args.tts_bin)
-        if not tts_bin.is_file():
-            die(f"tts binary not found: {tts_bin} (build vendor/omnivoice.cpp first)")
+        tts_bin = resolve_tts_bin(args.tts_bin)
 
         print(f"=== variant {variant} | base={base_gguf.name} | codec={codec_gguf.name} | "
               f"steps={args.steps} seed={args.seed} device={args.device} ===")

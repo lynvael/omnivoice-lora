@@ -8,11 +8,14 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from mita import paths
 from mita.audit.config import load_config
 from mita.audit.inventory import display_path, resolve_repo_path
 from mita.audit.schema import json_dumps_line, utc_compact, validate_safe_id
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = paths.repo_root()
+
+DEFAULT_MODEL_PATH = "models"
 
 OFFLINE_ENV = {
     "HF_HUB_OFFLINE": "1",
@@ -117,6 +120,13 @@ def resolve_runs_dir(runs_dir_override: str | Path | None) -> Path:
     if runs_dir_override is not None:
         return resolve_repo_path(runs_dir_override)
     return resolve_repo_path(load_config()["runs_dir"])
+
+
+def resolve_model_path(value: str | Path) -> Path:
+    """Resolve a suite model path; the historical 'models' default maps to the current build."""
+    if str(value) == DEFAULT_MODEL_PATH:
+        return paths.current_full_model_dir()
+    return resolve_repo_path(value)
 
 
 def next_run_id(runs_dir: Path, slug: str) -> str:

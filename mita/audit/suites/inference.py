@@ -1,6 +1,6 @@
 """Inference suite: r16-2400 BF16 baseline, manual listening template and factor plan.
 
-Artifacts are written under ``runs/data_quality/<run_id>/inference/`` (or an explicit
+Artifacts are written under ``artifacts/runs/data_quality/<run_id>/inference/`` (or an explicit
 new ``--out`` run directory):
 
     phrases.jsonl      independent inference-v1 phrase set (id, text, category)
@@ -20,6 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from mita import paths
 from mita.audit import __version__, artifacts
 from mita.audit.cases import inference_v1
 from mita.audit.cases.inference_v1 import BASELINE
@@ -27,8 +28,8 @@ from mita.audit.inventory import display_path, resolve_repo_path
 from mita.audit.schema import SCHEMA_VERSION, sha256_file, utc_now
 from mita.audit.suites.common import (
     OFFLINE_ENV,
-    ROOT,
     TargetError,
+    resolve_model_path,
     resolve_runs_dir,
     run_worker_jsonl,
 )
@@ -36,7 +37,7 @@ from mita.audit.suites.common import resolve_target as resolve_target_common
 
 SUITE_DIR_NAME = "inference"
 SUITE_SLUG = "inference"
-VENDOR_PYTHON = ROOT / "vendor" / "OmniVoice" / ".venv" / "Scripts" / "python.exe"
+VENDOR_PYTHON = paths.vendor_root() / "OmniVoice" / ".venv" / "Scripts" / "python.exe"
 TTS_TIMEOUT_S = 2400
 MODEL_FILENAMES = (
     "model.safetensors",
@@ -109,7 +110,7 @@ def default_tts_runner(
     audio_dir: Path,
     params: dict[str, Any],
 ) -> dict[str, Any]:
-    model_path = resolve_repo_path(params["model_path"])
+    model_path = resolve_model_path(params["model_path"])
     cmd = [
         str(VENDOR_PYTHON),
         "-B",
@@ -173,7 +174,7 @@ def build_inference_plan(
     target = _resolve_target(runs_dir=runs_dir, run_id=run_id, out_dir=out_dir)
     plan = inference_v1.validate_plan(inference_v1.build_plan())
     categories = Counter(phrase["category"] for phrase in phrases)
-    model_dir = resolve_repo_path(BASELINE["model_path"])
+    model_dir = resolve_model_path(BASELINE["model_path"])
     return {
         "suite": SUITE_SLUG,
         "dataset_id": inference_v1.DATASET_ID,
@@ -244,7 +245,7 @@ def build_generation_rows(
             "model": model_provenance,
             "parameters": {
                 **{key: value for key, value in params.items() if key != "model_path"},
-                "model_path": display_path(resolve_repo_path(params["model_path"])),
+                "model_path": display_path(resolve_model_path(params["model_path"])),
             },
         }
         if response is None:
@@ -342,7 +343,7 @@ def run_inference(
     target = _resolve_target(runs_dir=runs_dir, run_id=run_id, out_dir=out_dir)
     plan = inference_v1.validate_plan(inference_v1.build_plan())
     params = _worker_params()
-    model_dir = resolve_repo_path(params["model_path"])
+    model_dir = resolve_model_path(params["model_path"])
 
     run_dir: Path = target["run_dir"]
     suite_dir: Path = target["suite_dir"]

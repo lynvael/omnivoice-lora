@@ -10,10 +10,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from mita import paths
 from mita.audit.config import EXPECTED_MANIFEST_SHA256, ConfigError, load_config
 from mita.audit.schema import finite_float, sha256_file, sha256_text, strict_json_loads
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = paths.repo_root()
 
 CANONICAL_FIELDS = (
     "clip_id",

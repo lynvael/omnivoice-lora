@@ -1,10 +1,11 @@
 """Speaker similarity (timbre match) for a rendered variant — vendor venv only.
 
 Usage: python mita/eval/speaker_sim.py --audio-dir <dir> --out <json> --variant <name>
-       python mita/eval/speaker_sim.py --make-refs
+       python mita/eval/speaker_sim.py --make-refs --make-refs-out <path>
 
-Frozen anchor: 60 refs (seed 42) in eval/sim_refs.json; sim_best (max over refs) is
-primary, ceiling is leave-one-out max; centroid kept for continuity.
+Frozen anchor: 60 refs (seed 42) in eval/sim_refs.json (tracked, read-only; never
+written by this tool — --make-refs requires an explicit output path outside eval/).
+sim_best (max over refs) is primary, ceiling is leave-one-out max; centroid kept for continuity.
 Missing s3prl => SimUnavailableError; install with uv pip --no-deps s3prl==0.4.18.
 """
 
@@ -21,13 +22,19 @@ from pathlib import Path
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
-ROOT = Path(__file__).resolve().parents[2]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+from mita.eval import eval_guard  # noqa: E402
+
+ROOT = paths.repo_root()
 sys.path.insert(0, str(ROOT))
 
-FINETUNE_MANIFEST = ROOT / "data" / "raw" / "finetune" / "manifest_train.jsonl"
-REFS_PATH = ROOT / "eval" / "sim_refs.json"
-PHRASES_PATH = ROOT / "eval" / "phrases.jsonl"
-EVAL_MODELS_DIR = ROOT / "vendor" / "eval_models"
+FINETUNE_MANIFEST = paths.inputs_root() / "raw" / "finetune" / "manifest_train.jsonl"
+REFS_PATH = paths.eval_root() / "sim_refs.json"
+PHRASES_PATH = paths.eval_root() / "phrases.jsonl"
+EVAL_MODELS_DIR = paths.vendor_root() / "eval_models"
 SV_WEIGHTS = "speaker_similarity/wavlm_large_finetune.pth"
 SSL_DIR = "speaker_similarity/wavlm_large"
 N_REFS = 60
@@ -40,7 +47,7 @@ class SimUnavailableError(RuntimeError):
 
 def verify_frozen(phrases_path: Path, allow_drift: bool) -> None:
     """Refuse to run if phrases drifted from the frozen set (unless --allow-drift)."""
-    frozen_path = ROOT / "eval" / "frozen.json"
+    frozen_path = paths.eval_root() / "frozen.json"
     frozen = json.loads(frozen_path.read_text(encoding="utf-8"))
     sha = hashlib.sha256(phrases_path.read_bytes()).hexdigest()
     if sha != frozen["phrases_sha256"]:
@@ -66,9 +73,16 @@ def ffprobe_duration(path: str) -> float:
 
 
 def build_refs(out_path: Path, force: bool = False) -> dict:
-    """Deterministically sample the frozen 60 clips from the finetune train manifest."""
+    """Deterministically sample the frozen 60 clips from the finetune train manifest.
+
+    Writes only outside protected trees; frozen eval/ is read-only even with force.
+    """
+    try:
+        out_path = eval_guard.ensure_writable(Path(out_path), label="--make-refs-out")
+    except eval_guard.EvalPathError as e:
+        sys.exit(f"refusing to write reference set: {e}")
     if out_path.exists() and not force:
-        sys.exit(f"refusing to overwrite frozen reference set {out_path} (pass --force)")
+        sys.exit(f"refusing to overwrite existing reference set {out_path} (pass --force)")
     rows = [
         json.loads(line)
         for line in FINETUNE_MANIFEST.read_text(encoding="utf-8").splitlines()
@@ -103,7 +117,7 @@ def refs_sha256(refs: list[dict]) -> str:
     """Content hash over sorted (path, file sha256) of the reference clips."""
     h = hashlib.sha256()
     for r in sorted(refs, key=lambda r: r["audio_path"]):
-        p = Path(r["audio_path"])
+        p = paths.resolve_artifact_file(r["audio_path"])
         if not p.is_file():
             sys.exit(f"reference audio missing: {p}")
         fsha = hashlib.sha256(p.read_bytes()).hexdigest()
@@ -192,7 +206,10 @@ def compute(
     audio_dir_p = Path(audio_dir)
     verify_frozen(phrases_path, allow_drift)
     if not refs_path_p.is_file():
-        sys.exit(f"reference set missing: {refs_path_p} (run: python mita/eval/speaker_sim.py --make-refs)")
+        sys.exit(
+            f"reference set missing: {refs_path_p} "
+            "(frozen eval/sim_refs.json is tracked and read-only; pass --refs PATH for a custom set)"
+        )
     refs_doc = json.loads(refs_path_p.read_text(encoding="utf-8"))
     refs = refs_doc["refs"]
 
@@ -214,7 +231,9 @@ def compute(
         emb = model([speech])[0]
         return torch.nn.functional.normalize(emb, dim=0)
 
-    ref_embs = torch.stack([embed(r["audio_path"]) for r in refs])
+    ref_embs = torch.stack(
+        [embed(str(paths.resolve_artifact_file(r["audio_path"]))) for r in refs]
+    )
     centroid = torch.nn.functional.normalize(ref_embs.mean(dim=0), dim=0)
 
     ref_cos_c = torch.nn.functional.cosine_similarity(ref_embs, centroid.unsqueeze(0), dim=1)
@@ -282,8 +301,17 @@ def compute(
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--make-refs", action="store_true", help="build the frozen reference set (eval/sim_refs.json)")
-    ap.add_argument("--force", action="store_true", help="allow overwriting (refs or out)")
+    ap.add_argument(
+        "--make-refs",
+        action="store_true",
+        help="sample the 60 reference clips (requires --make-refs-out outside frozen eval/)",
+    )
+    ap.add_argument(
+        "--make-refs-out",
+        default=None,
+        help="output path for --make-refs; must be outside tracked frozen eval/ (eval/sim_refs.json is read-only)",
+    )
+    ap.add_argument("--force", action="store_true", help="allow overwriting a non-frozen refs preview or --out JSON")
     ap.add_argument("--audio-dir", default=None, help="variant dir with <id>.wav")
     ap.add_argument("--out", default=None, help="output JSON path")
     ap.add_argument("--variant", default=None)
@@ -295,11 +323,22 @@ def main() -> None:
     ap.add_argument("--device", default="cuda:0")
     args = ap.parse_args()
 
+    if args.make_refs_out and not args.make_refs:
+        sys.exit("--make-refs-out requires --make-refs")
     if args.make_refs:
-        build_refs(REFS_PATH, force=args.force)
+        if not args.make_refs_out:
+            sys.exit(
+                "refusing to replace frozen tracked eval/sim_refs.json (read-only); "
+                "pass --make-refs-out <path outside eval/> to write a derived reference set"
+            )
+        build_refs(Path(args.make_refs_out), force=args.force)
         return
     if not args.audio_dir or not args.out:
-        sys.exit("--audio-dir and --out are required (or use --make-refs)")
+        sys.exit("--audio-dir and --out are required (or use --make-refs --make-refs-out PATH)")
+    try:
+        out = eval_guard.ensure_writable(Path(args.out), label="--out")
+    except eval_guard.EvalPathError as e:
+        sys.exit(str(e))
     result = compute(
         audio_dir=args.audio_dir,
         variant=args.variant or Path(args.audio_dir).name,
@@ -310,7 +349,6 @@ def main() -> None:
         allow_drift=args.allow_drift,
         limit=args.limit,
     )
-    out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(f"json -> {out}")

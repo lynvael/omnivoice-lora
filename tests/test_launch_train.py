@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from mita import paths
 from mita.train import launch_train as lt
 
 
@@ -16,10 +17,14 @@ def _parse(*argv: str):
 
 def test_v3_mode_wiring_and_mode_configs_data_exist() -> None:
     assert set(lt.MODES) == {"smoke", "full", "v3", "clean", "clean-r32"}
+    assert lt.LOGS == paths.logs_root()
+    assert lt.TMP == paths.scratch_root()
+    assert lt.MODES["smoke"]["out"] == paths.runs_root() / "train" / "mita_smoke"
+    assert lt.MODES["full"]["out"] == paths.runs_root() / "train" / "mita_v1"
     v3 = lt.MODES["v3"]
     assert v3["config"] == lt.ROOT / "configs" / "train_config_mita_v3.json"
     assert v3["data_config"] == lt.ROOT / "configs" / "data_config_v3.json"
-    assert v3["out"] == lt.ROOT / "runs" / "mita_v3"
+    assert v3["out"] == paths.runs_root() / "train" / "mita_v3"
     assert lt.EXPECTED["v3"]["steps"] == 1200
     assert lt.EXPECTED["v3"]["eval_steps"] == 100
     assert lt.EXPECTED["v3"]["save_steps"] == 100
@@ -28,7 +33,7 @@ def test_v3_mode_wiring_and_mode_configs_data_exist() -> None:
     clean = lt.MODES["clean"]
     assert clean["config"] == lt.ROOT / "configs" / "train_config_mita_clean.json"
     assert clean["data_config"] == lt.ROOT / "configs" / "data_config_v3.json"
-    assert clean["out"] == lt.ROOT / "runs" / "mita_clean"
+    assert clean["out"] == paths.runs_root() / "train" / "mita_clean"
     assert lt.EXPECTED["clean"] == {
         "steps": 4800,
         "eval_steps": 100,
@@ -42,7 +47,7 @@ def test_v3_mode_wiring_and_mode_configs_data_exist() -> None:
     clean_r32 = lt.MODES["clean-r32"]
     assert clean_r32["config"] == lt.ROOT / "configs" / "train_config_mita_clean_r32.json"
     assert clean_r32["data_config"] == lt.ROOT / "configs" / "data_config_v3.json"
-    assert clean_r32["out"] == lt.ROOT / "runs" / "mita_clean_r32"
+    assert clean_r32["out"] == paths.runs_root() / "train" / "mita_clean_r32"
     assert lt.EXPECTED["clean-r32"] == {
         "steps": 2400,
         "eval_steps": 100,

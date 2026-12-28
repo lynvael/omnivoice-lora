@@ -3,7 +3,7 @@
 
 Что делает
 ----------
-1) Читает манифест ``data/distil/manifests/teacher_audio.jsonl`` (поля
+1) Читает манифест ``artifacts/inputs/distil/manifests/teacher_audio.jsonl`` (поля
    ``clip_id``, ``phrase_id``, ``take``, ``text``/``text_clean``, ``audio_path``,
    ``sha256``), проверяет уникальность ``clip_id``, наличие/непустоту аудио и
    sha256 (по умолчанию проверяется), а также отсутствие eval-утечек по
@@ -15,7 +15,7 @@
    ``--sample-rate`` (по умолчанию 22 050 Гц) через ffmpeg во временный файл с
    атомарной заменой. Валидные существующие WAV переиспользуются (resume-safe);
    ``--force`` переконвертирует всё.
-4) Пишет в ``--out-dir`` (по умолчанию ``data/distil/piper``):
+4) Пишет в ``--out-dir`` (по умолчанию ``artifacts/derived/piper``):
    ``wavs/<clip_id>.wav``, ``metadata_train.csv``, ``metadata_val.csv``
    (формат Piper ``filename|text``, filename относительный к ``wavs``),
    ``split.json``, ``manifest_split.jsonl`` и ``dataset_report.json``.
@@ -56,13 +56,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from mita import paths
+
 from .prepare_data import atomic_write_text, resolve_repo_path, sha256_file, utc_now_iso
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = paths.repo_root()
 
-DEFAULT_MANIFEST = "data/distil/manifests/teacher_audio.jsonl"
-DEFAULT_EVAL = "eval/phrases.jsonl"
-DEFAULT_OUT_DIR = "data/distil/piper"
+DEFAULT_MANIFEST = str(paths.inputs_root() / "distil" / "manifests" / "teacher_audio.jsonl")
+DEFAULT_EVAL = str(paths.eval_root() / "phrases.jsonl")
+DEFAULT_OUT_DIR = str(paths.derived_root() / "piper")
 DEFAULT_SAMPLE_RATE = 22050
 DEFAULT_VAL_FRACTION = 0.1
 DEFAULT_SEED = 42

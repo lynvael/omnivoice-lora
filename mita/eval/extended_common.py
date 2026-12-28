@@ -102,6 +102,32 @@ def file_fingerprint(path: Path) -> dict[str, Any] | None:
     return {"file": path.name, "size_bytes": size, "sha256": digest.hexdigest()}
 
 
+TORCH_DEVICE = "cuda"
+
+
+def cuda_unavailable_reason(torch_module: Any) -> str | None:
+    """Return None when CUDA is usable; otherwise a short error reason (no CPU fallback)."""
+    try:
+        available = bool(torch_module.cuda.is_available())
+    except Exception as exc:
+        return f"cuda_check_failed:{exception_reason(exc)}"
+    if not available:
+        return "cuda_unavailable"
+    return None
+
+
+def torch_cuda_status() -> tuple[str, str | None]:
+    """Return (status, reason) for the required CUDA torch device."""
+    try:
+        torch = importlib.import_module("torch")
+    except Exception as exc:
+        return "package_missing", f"package_missing:{exception_reason(exc)}"
+    reason = cuda_unavailable_reason(torch)
+    if reason is not None:
+        return "cuda_unavailable", reason
+    return "ready", None
+
+
 RESAMPLER_NAME = "torchaudio.functional.resample"
 RESAMPLER_PACKAGE = "torchaudio"
 RESAMPLER_MECHANISM = "sinc_interp_hann (lowpass_filter_width=6, rolloff=0.99), CPU float32"

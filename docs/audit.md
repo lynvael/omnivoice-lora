@@ -1,21 +1,22 @@
 # Аудит корпуса Миты — локальный инструмент V1.0
 
-**Статус:** V1.0. Реализована локальная часть первого задания из [omnivoice-mita-v2-data-quality.md](omnivoice-mita-v2-data-quality.md): технический и текстовый аудит корпуса, очередь ручного прослушивания с веб-интерфейсом, стресс-тесты ударений (`stress-v1`) и baseline инференса (`inference-v1`). ASR-сверка, F0/просодия, WavLM-идентичность, реконструкция кодеком и контролируемые сравнения инференса — V1.1, в V1.0 не реализованы.
+**Статус:** V1.0. Реализована локальная часть первого задания из [omnivoice-mita-v2-data-quality.md](omnivoice-mita-v2-data-quality.md): технический и текстовый аудит корпуса, очередь ручного прослушивания с веб-интерфейсом, стресс-тесты ударений (`stress-v1`), baseline инференса (`inference-v1`) и производное представление корпуса (`derive`). ASR-сверка, F0/просодия, WavLM-идентичность, реконструкция кодеком и контролируемые сравнения инференса — V1.1, в V1.0 не реализованы.
 
-Инструмент — CLI `python -m mita.audit` в основном `.venv` (Python 3.12, без `torch`). Читает `data/dataset/` только на чтение, работает без сети, пишет результаты в `runs/data_quality/<run_id>/` и не перезаписывает существующие запуски. `stress` и `inference` используют `vendor/OmniVoice/.venv`, а `stress` также `vendor/ruaccent/.venv`.
+Инструмент — CLI `python -m mita.audit` в основном `.venv` (Python 3.12, без `torch`); запускается обёрткой `bash scripts/audit.sh ...` из корня репозитория. Читает канонический датасет `artifacts/inputs/dataset/` только на чтение, работает без сети, пишет результаты в `artifacts/runs/data_quality/<run_id>/` и не перезаписывает существующие запуски. `stress` и `inference` используют `vendor/OmniVoice/.venv`, а `stress` также `vendor/ruaccent/.venv`.
 
 ## Быстрый старт
 
-```cmd
-set AUDIT=.venv\Scripts\python.exe
-%AUDIT% -m mita.audit doctor
-%AUDIT% -m mita.audit scan --profile core
-%AUDIT% -m mita.audit scan --profile core --yes
-%AUDIT% -m mita.audit review --run <run_id> --yes
-%AUDIT% -m mita.audit report --from <run_id> --yes
+Из корня репозитория (MSYS2 bash):
+
+```bash
+bash scripts/audit.sh doctor
+bash scripts/audit.sh scan --profile core
+bash scripts/audit.sh scan --profile core --yes
+bash scripts/audit.sh review --run <run_id> --yes
+bash scripts/audit.sh report --from <run_id> --yes
 ```
 
-`scan`, `report`, `stress` и `inference` по умолчанию dry-run: печатают план и ничего не пишут. `review` печатает URL вида `http://127.0.0.1:<port>/?token=...`; откройте его в браузере. Без `--yes` сервер `review` работает только на чтение.
+Обёртка `scripts/audit.sh` запускает `.venv\Scripts\python.exe -m mita.audit` из корня репозитория; относительные пути в аргументах считаются от корня. `scan`, `report`, `stress`, `inference` и `derive` по умолчанию dry-run: печатают план и ничего не пишут. `review` печатает URL вида `http://127.0.0.1:<port>/?token=...`; откройте его в браузере. Без `--yes` сервер `review` работает только на чтение.
 
 ## Команды
 
@@ -27,31 +28,32 @@ set AUDIT=.venv\Scripts\python.exe
 | `report` | Пересборка `report.md` и снимок с учётом решений |
 | `stress` | `stress-v1`: разметка ударений, текстовый путь OmniVoice, RUAccent, опциональное демо-аудио |
 | `inference` | `inference-v1`: baseline r16-2400 BF16 и план факторов |
+| `derive` | Производное представление корпуса из прогона аудита по политике |
 
-`--config FILE` (TOML-переопределения) есть у `doctor`, `scan`, `review`, `report`; `--runs-dir DIR` (каталог запусков, по умолчанию `runs/data_quality`) — у всех команд. `--yes` и явный dry-run (`--dry-run`, а у `review` — `--read-only`) взаимоисключающи. Полный список флагов — `<команда> --help`; версия — `--version`.
+`--config FILE` (TOML-переопределения) есть у `doctor`, `scan`, `review`, `report`, `derive`; `--runs-dir DIR` (каталог запусков, по умолчанию `artifacts/runs/data_quality`) — у всех команд. `--yes` и явный dry-run (`--dry-run`, а у `review` — `--read-only`) взаимоисключающи. Полный список флагов — `bash scripts/audit.sh <команда> --help`; версия — `--version`.
 
 ### doctor
 
-```cmd
-%AUDIT% -m mita.audit doctor [--json] [--config FILE] [--manifest FILE] [--runs-dir DIR]
+```text
+bash scripts/audit.sh doctor [--json] [--config FILE] [--manifest FILE] [--runs-dir DIR]
 ```
 
-Read-only проверка без сети и записей: Python 3.12+, numpy, FFmpeg (наличие фильтра `ebur128`), ffprobe, манифест (число строк, sha256 и совпадение с ожидаемым, ошибки целостности), читаемость каталогов `data/dataset/` и `audio/`, доступность записи в `runs_dir`. `--json` выводит машиночитаемый отчёт. Код возврата `0`, если Python 3.12+, numpy и манифест читаются; расхождение sha256 с ожидаемым показывается в отчёте.
+Read-only проверка без сети и записей: Python 3.12+, numpy, FFmpeg (наличие фильтра `ebur128`), ffprobe, манифест (число строк, sha256 и совпадение с ожидаемым, ошибки целостности), читаемость каталогов `artifacts/inputs/dataset/` и `audio/`, доступность записи в `runs_dir`. `--json` выводит машиночитаемый отчёт. Код возврата `0`, если Python 3.12+, numpy и манифест читаются; расхождение sha256 с ожидаемым показывается в отчёте.
 
 ### scan
 
-```cmd
-%AUDIT% -m mita.audit scan [--profile core] [--run-id ID] [--yes] [--dry-run] [--reuse RUN_ID] [--config FILE] [--manifest FILE] [--runs-dir DIR]
+```text
+bash scripts/audit.sh scan [--profile core] [--run-id ID] [--yes] [--dry-run] [--reuse RUN_ID] [--config FILE] [--manifest FILE] [--runs-dir DIR]
 ```
 
-Профиль `core` — единственный в V1.0. Dry-run печатает хеш манифеста, запрошенные проверки, целевой `run_id` и таблицу порогов с пометкой `provisional`. `--yes` создаёт новый запуск `runs/data_quality/<UTC>-core/` (при совпадении имени — суффикс `-2`, `-3`, ...) или `--run-id ID`; существующий запуск не перезаписывается. Статус запуска — `complete`, `partial` (ошибки целостности манифеста, отключённые проверки, недоступный LUFS) или `failed` при ошибке.
+Профиль `core` — единственный в V1.0. Dry-run печатает хеш манифеста, запрошенные проверки, целевой `run_id` и таблицу порогов с пометкой `provisional`. `--yes` создаёт новый запуск `artifacts/runs/data_quality/<UTC>-core/` (при совпадении имени — суффикс `-2`, `-3`, ...) или `--run-id ID`; существующий запуск не перезаписывается. Статус запуска — `complete`, `partial` (ошибки целостности манифеста, отключённые проверки, недоступный LUFS) или `failed` при ошибке.
 
 `--reuse RUN_ID` переиспользует совместимые измерения из другого запуска: технические — по ключу `audio_sha256` + версия алгоритма + параметры анализа; текстовые — по `text_sha256` + версия текстового алгоритма. Пороги применяются после переиспользования и не пересчитывают сырые измерения; изменение параметров анализа измерение пересчитывает.
 
 ### review
 
-```cmd
-%AUDIT% -m mita.audit review --run RUN_ID [--port PORT] [--yes] [--read-only] [--config FILE] [--runs-dir DIR]
+```text
+bash scripts/audit.sh review --run RUN_ID [--port PORT] [--yes] [--read-only] [--config FILE] [--runs-dir DIR]
 ```
 
 Поднимает локальный HTTP-сервер на `127.0.0.1` (по умолчанию случайный свободный порт, `--port 0`). Печатает URL с сессионным `?token=...`; токен также принимается в `X-Audit-Token` или `Authorization: Bearer` и при переходе по URL ставит HttpOnly-cookie `audit_session` (`SameSite=Strict`). Проверяются `Host` и `Origin`, CORS нет, статика локальная, CSP запрещает внешние запросы.
@@ -82,19 +84,27 @@ HTTP API сервера:
 
 ### report
 
-```cmd
-%AUDIT% -m mita.audit report --from RUN_ID [--yes] [--dry-run] [--config FILE] [--runs-dir DIR]
+```text
+bash scripts/audit.sh report --from RUN_ID [--yes] [--dry-run] [--config FILE] [--runs-dir DIR]
 ```
 
-Dry-run показывает сводку решений источника и целевой снимок. `--yes` создаёт новый запуск-снимок `<UTC>-report` (при совпадении — `-2`, ...): копирует core-артефакты источника (`clips.jsonl`, `measurements/technical.jsonl`, `review.csv`, `decisions.jsonl`), пишет новый `run.json` с блоком `snapshot` (`source_run_id`, `source_run_dir`, `source_created_at`, `decision_events`) и пересобранный `report.md` с последними вердиктами по каждому клипу (по максимальной `revision`). Исходный запуск не меняется. Подпапки `stress/` и `inference/` в снимок не копируются. Источник должен содержать `run.json` с разрешённым конфигом (`config`), как у запуска `scan`.
+Dry-run показывает сводку решений источника и целевой снимок. `--yes` создаёт новый запуск-снимок `<UTC>-report` (при совпадении — `-2`, ...) в `artifacts/runs/data_quality/`: копирует core-артефакты источника (`clips.jsonl`, `measurements/technical.jsonl`, `review.csv`, `decisions.jsonl`), пишет новый `run.json` с блоком `snapshot` (`source_run_id`, `source_run_dir`, `source_created_at`, `decision_events`) и пересобранный `report.md` с последними вердиктами по каждому клипу (по максимальной `revision`). Исходный запуск не меняется. Подпапки `stress/` и `inference/` в снимок не копируются. Источник должен содержать `run.json` с разрешённым конфигом (`config`), как у запуска `scan`.
+
+### derive
+
+```text
+bash scripts/audit.sh derive --from RUN_ID --policy FILE [--run-id ID] [--yes] [--dry-run] [--runs-dir DIR] [--config FILE]
+```
+
+Dry-run печатает план и ничего не пишет. `--yes` создаёт новый каталог `artifacts/runs/data_quality/<UTC>-derived/` (или `--run-id ID`; существующий не перезаписывается) с `run.json`, `policy.json`, `manifest.jsonl`, `split.json`, `dispositions.jsonl`, `text_overrides.jsonl` и `report.md`. Исходный прогон, канонический `artifacts/inputs/dataset/` и WAV-файлы только читаются; аудио не копируется и не изменяется. Политика по умолчанию для владельца — `configs/audit_derive_policy.toml` (`audio_root = "artifacts/inputs/dataset"`).
 
 ### stress
 
-```cmd
-%AUDIT% -m mita.audit stress [--cases FILE] [--run RUN_ID | --out DIR] [--yes] [--dry-run] [--with-audio] [--runs-dir DIR] [--base-snapshot DIR] [--r32-adapter DIR]
+```text
+bash scripts/audit.sh stress [--cases FILE] [--run RUN_ID | --out DIR] [--yes] [--dry-run] [--with-audio] [--runs-dir DIR] [--base-snapshot DIR] [--r32-adapter DIR]
 ```
 
-Dry-run печатает план и ничего не запускает. По умолчанию создаёт новый запуск `<UTC>-stress` в `runs_dir`; `--run RUN_ID` добавляет `stress/` в существующий запуск с `run.json` (не перезаписывая существующую папку), `--out DIR` создаёт standalone-запуск по указанному пути; `--run` и `--out` взаимоисключающи. `--base-snapshot DIR` и `--r32-adapter DIR` переопределяют пути чистой базы и LoRA-адаптера r32-1200.
+Dry-run печатает план и ничего не запускает. По умолчанию создаёт новый запуск `<UTC>-stress` в `artifacts/runs/data_quality/`; `--run RUN_ID` добавляет `stress/` в существующий запуск с `run.json` (не перезаписывая существующую папку), `--out DIR` создаёт standalone-запуск по указанному пути; `--run` и `--out` взаимоисключающи. `--base-snapshot DIR` и `--r32-adapter DIR` переопределяют пути чистой базы и LoRA-адаптера r32-1200. По умолчанию `--r32-adapter` указывает на `artifacts/runs/train/mita_clean_r32_run1/checkpoint-1200`, но этот чекпоинт удалён при сокращении хранения (ADR-0003): для пробы r32-1200 нужен явный `--r32-adapter DIR` с доступным адаптером, иначе строка r32-1200 получает `adapter_missing` и прогон остаётся неполным.
 
 Набор `stress-v1` — 36 кейсов: 10 контрастных пар омографов из §4.2 спецификации (20 кейсов), 4 дополнительных контекста «дорогой» по значениям и 12 кейсов словарных ударений. Встроенные разметки — черновики (`annotation_source: manual_draft`, `manually_verified: false`), требуют ручного подтверждения владельцем; вывод RUAccent никогда не заменяет ожидаемые ударения. Форматы разметки:
 
@@ -106,21 +116,21 @@ Dry-run печатает план и ничего не запускает. По 
 | `D` | ударная гласная заглавной |
 | `E` | полная акцентуация всех многосложных слов |
 
-Текстовый зонд проходит реальным путём текста OmniVoice (разбор API-запроса → препроцессинг → токенизация → вход conditioning) для трёх моделей: `r16-2400` (`models/`), `clean-base` (чистый снапшот `k2-fsa/OmniVoice` `3fc979d1cd72492cd679c5ac2611e0d7ac047ba1`) и `r32-1200` (база + LoRA-адаптер `runs/mita_clean_r32_run1/checkpoint-1200`). Параметры запроса: `language=ru`, `instructions=mita`, `seed=1234`, `num_step=64`, `guidance_scale=2.0`, `t_shift=0.1`; воркер `mita.audit.workers.omnivoice_probe` запускается в `vendor/OmniVoice/.venv` на CPU в `bfloat16`. Для всех моделей в памяти применяется тот же патч белого списка `patch_instruct('mita')`, что и в `mita/runtime`; строки `clean-base` и `r32-1200` помечены `patched_instruct_mode: true` — это проверка текстового пути, а не поведение чистой базы и не акустическое сравнение. RUAccent сравнивается отдельно по каждому кейсу как кандидат-стрессор; ручная разметка приоритетна.
+Текстовый зонд проходит реальным путём текста OmniVoice (разбор API-запроса → препроцессинг → токенизация → вход conditioning) для трёх моделей: `r16-2400` (`artifacts/models/<build-id>/models` из `artifacts/releases/current.json`; сейчас `artifacts/models/20261226T000208Z-r16-s2400/models`), `clean-base` (чистый снапшот `k2-fsa/OmniVoice` `3fc979d1cd72492cd679c5ac2611e0d7ac047ba1`) и `r32-1200` (база + LoRA-адаптер `artifacts/runs/train/mita_clean_r32_run1/checkpoint-1200`; по умолчанию этот чекпоинт удалён — нужен `--r32-adapter DIR`). Параметры запроса: `language=ru`, `instructions=mita`, `seed=1234`, `num_step=64`, `guidance_scale=2.0`, `t_shift=0.1`; воркер `mita.audit.workers.omnivoice_probe` запускается в `vendor/OmniVoice/.venv` на CPU в `bfloat16`. Для всех моделей в памяти применяется тот же патч белого списка `patch_instruct('mita')`, что и в `mita/runtime`; строки `clean-base` и `r32-1200` помечены `patched_instruct_mode: true` — это проверка текстового пути, а не поведение чистой базы и не акустическое сравнение. RUAccent сравнивается отдельно по каждому кейсу как кандидат-стрессор; ручная разметка приоритетна.
 
-`--with-audio` дополнительно рендерит 10 демо-WAV (2 кейса омографа «дорогой» × 5 форматов) на `r16-2400` (`models/`, BF16, CUDA, seed 1234, lossless float32 WAV) и создаёт шаблон `listening.jsonl` для ручных меток.
+`--with-audio` дополнительно рендерит 10 демо-WAV (2 кейса омографа «дорогой» × 5 форматов) на `r16-2400` (полная модель текущей сборки, BF16, CUDA, seed 1234, lossless float32 WAV) и создаёт шаблон `listening.jsonl` для ручных меток.
 
 Артефакты в `stress/`: `cases.jsonl`, `probe.jsonl`, `ruaccent.jsonl`, `settings.json`; с `--with-audio` также `generations.jsonl`, `listening.jsonl`, `audio/`. В standalone-режиме пишется `run.json` со статусом `complete`/`partial`/`failed`, провенансом моделей, сводками и списком проблем.
 
 ### inference
 
-```cmd
-%AUDIT% -m mita.audit inference [--phrases FILE] [--run RUN_ID | --out DIR] [--yes] [--dry-run] [--runs-dir DIR]
+```text
+bash scripts/audit.sh inference [--phrases FILE] [--run RUN_ID | --out DIR] [--yes] [--dry-run] [--runs-dir DIR]
 ```
 
-Правила выбора цели те же: по умолчанию новый запуск `<UTC>-inference`, `--run RUN_ID` добавляет `inference/` в существующий запуск, `--out DIR` — standalone по указанному пути. `--phrases FILE` заменяет встроенный набор `inference-v1` (12 независимых от замороженного `eval/` фраз: категории `short`, `interjection`, `question`, `consonant_clusters`, `emotional`, `numbers_names`, `numbers`, `long`, `neutral`).
+Правила выбора цели те же: по умолчанию новый запуск `<UTC>-inference` в `artifacts/runs/data_quality/`, `--run RUN_ID` добавляет `inference/` в существующий запуск, `--out DIR` — standalone по указанному пути. `--phrases FILE` заменяет встроенный набор `inference-v1` (12 независимых от замороженного `eval/` фраз: категории `short`, `interjection`, `question`, `consonant_clusters`, `emotional`, `numbers_names`, `numbers`, `long`, `neutral`).
 
-В V1.0 выполняется только baseline: `r16-2400` (`models/`), `bfloat16`, Python-рантайм, режим `instruct`, `instruct="mita"` (патч белого списка в памяти), `language="ru"`, `num_step=64`, `guidance_scale=2.0`, `t_shift=0.1`, фактический `seed=1234` (передаётся буквально, не формула `seed_base*1000+index`), `speed=1.0`, `chunk_duration=15.0`, `chunk_threshold=30.0`, `denoise/preprocess_prompt/postprocess_output=true`; WAV без потерь (float32). Генерация идёт производственным путём `mita.runtime.openai_protocol` → `mita.runtime.openai_server` через воркер `mita.audit.workers.omnivoice_tts` в `vendor/OmniVoice/.venv`.
+В V1.0 выполняется только baseline: `r16-2400` (полная модель текущей сборки из `artifacts/releases/current.json`), `bfloat16`, Python-рантайм, режим `instruct`, `instruct="mita"` (патч белого списка в памяти), `language="ru"`, `num_step=64`, `guidance_scale=2.0`, `t_shift=0.1`, фактический `seed=1234` (передаётся буквально, не формула `seed_base*1000+index`), `speed=1.0`, `chunk_duration=15.0`, `chunk_threshold=30.0`, `denoise/preprocess_prompt/postprocess_output=true`; WAV без потерь (float32). Генерация идёт производственным путём `mita.runtime.openai_protocol` → `mita.runtime.openai_server` через воркер `mita.audit.workers.omnivoice_tts` в `vendor/OmniVoice/.venv`.
 
 `plan.json` содержит однофакторный план сравнений для факторов `model`, `num_step`, `guidance_scale`, `seed`, `dtype`, `mode`, `runtime` со статусами `executed`/`planned`/`pending_decision`; в V1.0 выполнен только baseline, остальные варианты не запускаются. Там же `pending_decisions`: выбор общего clone-референса, совместимый GGUF-runtime, возможность FP32 на 8 ГБ VRAM, ручное прослушивание baseline.
 
@@ -159,7 +169,7 @@ Dry-run печатает план и ничего не запускает. По 
 ## Артефакты запуска
 
 ```
-runs/data_quality/<run_id>/
+artifacts/runs/data_quality/<run_id>/
   run.json                     метаданные, входы, конфиг, пороги, версии, счётчики, провенанс
   clips.jsonl                  по одной строке на clip_id: источник, split, текст, проверки, флаги, ошибки
   measurements/technical.jsonl сырые технические измерения с compute_key (для --reuse)
@@ -169,6 +179,9 @@ runs/data_quality/<run_id>/
   stress/                      артефакты stress-v1 (если запускался)
   inference/                   артефакты inference-v1 (если запускался)
 ```
+
+Запуск `derive` создаёт отдельный каталог со своей раскладкой (`run.json`, `policy.json`,
+`manifest.jsonl`, `split.json`, `dispositions.jsonl`, `text_overrides.jsonl`, `report.md`).
 
 `run.json` фиксирует sha256 манифеста (фактический, ожидаемый и признак совпадения), ошибки целостности манифеста, конфигурацию и пороги с `calibration: provisional`, seed, версии Python/numpy/FFmpeg/ffprobe, выполненные и пропущенные проверки, счётчики по источникам/split/pool и провенанс переиспользования. `clips.jsonl` содержит по строке на каждый учтённый `clip_id` (включая записи с ошибками полей); нечитаемые строки манифеста перечислены в `run.json` → `inputs.integrity_errors`. У каждой записи есть `checks` (`technical`, `duplicates`, `text`), `flags` с интервалами и `errors`. `report.md` строит сводку по источникам и длительностям, распределения флагов и очередей, подозрительные записи, ограничения, решения и следующие шаги. `codec/` появится в V1.1.
 
@@ -218,23 +231,24 @@ TOML-файл для `--config` может переопределять секц
 | WavLM/идентичность и сравнение тембровых эмбеддингов | V1.1, не реализовано |
 | Реконструкция кодеком (`codec/`) | V1.1, не реализовано |
 | Контролируемые сравнения инференса (sweep факторов, clone, GGUF, FP32) | V1.1, не реализовано; в `plan.json` только план |
-| Расширение корпуса, производные представления, обучение V2 | не входит в V1.0; только после согласования ручных решений |
+| Производное представление корпуса (`derive`) | V1.0, реализовано; пишет только новый прогон, аудио не копирует |
+| Расширение корпуса, обучение V2 | не входит в V1.0; только после согласования ручных решений |
 
 ## Ограничения
 
 - Всё локально и офлайн: без сети, удалённых серверов и платных API.
-- `data/dataset/` читается без изменений; `eval/`, `data/`, `models/`, `models_compact_pruned/`, `models_gguf/` и чекпоинты не изменяются.
-- Запуски в `runs/` не перезаписываются; новые результаты создаются в новых каталогах.
-- `torch` не ставится в основной `.venv`; инференс и `stress` с аудио используют `vendor/OmniVoice/.venv`.
+- Канонический `artifacts/inputs/dataset/` читается без изменений; замороженный `eval/`, `artifacts/inputs/`, `artifacts/derived/`, `artifacts/releases/`, `artifacts/models/` (включая продвинутые сборки) и чекпоинты не изменяются.
+- Запуски в `artifacts/runs/` не перезаписываются; новые результаты создаются в новых каталогах `artifacts/runs/data_quality/`. Пишущие инструменты (`scan`, `report`, `stress`, `inference`, `derive`, `review` с `--yes`) отказываются перезаписывать существующие каталоги и не трогают исторические прогоны.
+- `torch` не ставится в основной `.venv`; инференс и `stress` с аудио используют `vendor/OmniVoice/.venv`. GPU-оценка V2 работает в отдельном `artifacts/cache/eval_v2/.venv` (см. [eval-extended.md](eval-extended.md)).
 - Не публикуйте приватные тексты, аудио и отчёты с материалами корпуса.
-- Окружение разработки — Windows + MSYS2; команды в примерах даны для cmd из корня проекта.
+- Окружение разработки — Windows + MSYS2; команды в примерах даны для bash из корня проекта через `bash scripts/audit.sh` (прямой эквивалент — `.venv\Scripts\python.exe -m mita.audit`).
 
 ## Проверка
 
 Тесты аудита — `tests/test_audit_*.py`. Из корня проекта:
 
-```cmd
-.venv\Scripts\python.exe -m pytest -q
+```bash
+.venv/Scripts/python.exe -m pytest -q
 ruff check .
 pyright mita/audit
 ```

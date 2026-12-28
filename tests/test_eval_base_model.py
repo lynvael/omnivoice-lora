@@ -55,6 +55,7 @@ def _install_omnivoice_stubs() -> None:
 
 _install_omnivoice_stubs()
 
+from mita import paths  # noqa: E402
 from mita.eval import eval_ladder as eld  # noqa: E402
 from mita.eval import run_eval as reval  # noqa: E402
 from mita.runtime import generate as gen  # noqa: E402
@@ -67,6 +68,24 @@ def _gen_argv(*extra: str) -> list[str]:
 
 def _eval_argv(*extra: str) -> list[str]:
     return ["--variant", "v", "--instruct", "mita", *extra]
+
+
+# ---- CLI defaults ----
+
+def test_eval_cli_defaults_use_artifacts_eval_outputs() -> None:
+    from mita.eval import eval_gguf
+
+    args = reval.build_parser().parse_args(["--variant", "v", "--instruct", "mita"])
+    assert Path(args.phrases) == paths.eval_root() / "phrases.jsonl"
+    assert Path(args.audio_root) == paths.eval_outputs_root() / "audio"
+    assert Path(args.results_dir) == paths.eval_outputs_root() / "results"
+    assert eld.RESULTS == paths.eval_outputs_root() / "results"
+    assert eld.TEMPLATE_RESULT == paths.eval_outputs_root() / "results" / "base_mita_tag.json"
+    assert eld.SELFTEST_DIR == paths.scratch_root() / "ladder_selftest"
+    gguf_args = eval_gguf.build_parser().parse_args(["--variant", "v"])
+    assert Path(gguf_args.out_dir) == paths.eval_outputs_root() / "audio"
+    assert Path(gguf_args.results_dir) == paths.eval_outputs_root() / "results"
+    assert Path(gguf_args.phrases) == paths.eval_root() / "phrases.jsonl"
 
 
 # ---- CLI validation ----

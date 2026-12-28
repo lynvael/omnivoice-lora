@@ -18,7 +18,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from mita.audit import artifacts, config, inventory, pipeline
+from mita.audit import artifacts, config, derive, inventory, pipeline
 from mita.audit.checks import duplicates as duplicate_checks
 from mita.audit.checks import technical
 from mita.audit.checks import text as text_checks
@@ -1149,6 +1149,13 @@ def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
         errors="replace",
         check=False,
     )
+
+
+def test_default_config_and_policy_target_artifacts_layout() -> None:
+    cfg = config.default_config()
+    assert cfg["runs_dir"] == "artifacts/runs/data_quality"
+    assert cfg["dataset"]["manifest"] == "artifacts/inputs/dataset/manifest.jsonl"
+    assert derive.DEFAULT_POLICY["audio_root"] == "artifacts/inputs/dataset"
 
 
 def test_cli_dry_run_scan_artifacts_and_report_snapshot(tmp_path: Path) -> None:

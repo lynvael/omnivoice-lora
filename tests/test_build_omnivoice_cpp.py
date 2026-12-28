@@ -5,10 +5,11 @@ No CUDA/MSVC toolchain is required: only pure helpers and temp-dir fixtures.
 """
 
 import io
+import json
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -52,12 +53,6 @@ class TestDirectories(unittest.TestCase):
         self.assertEqual(b.default_build_dir(vendor, "cuda"), vendor / "build-cuda")
         self.assertEqual(b.default_build_dir(vendor, "vulkan"), vendor / "build")
         self.assertEqual(b.default_build_dir(vendor, "cpu"), vendor / "build")
-
-    def test_default_package_dir_is_per_backend(self):
-        for backend in ("vulkan", "cpu", "cuda"):
-            with self.subTest(backend=backend):
-                pkg = b.default_package_dir(backend, root=Path("R"))
-                self.assertEqual(pkg, Path("R") / "build" / b.default_pkg_name() / backend)
 
     def test_explicit_build_dir_wins(self):
         with tempfile.TemporaryDirectory() as td:
@@ -210,7 +205,12 @@ class TestFreshGuard(unittest.TestCase):
 
     def test_release_tree_refused(self):
         vendor = b.ROOT / "vendor" / "omnivoice.cpp"
-        for path in (b.ROOT / "build", b.ROOT / "build" / "windows-x64" / "cuda"):
+        release_root = b.paths.builds_root()
+        for path in (
+            release_root,
+            release_root / "20261226T000208Z-r16-s2400" / "build",
+            release_root / "20261226T000208Z-r16-s2400" / "build" / "windows-x64" / "cuda",
+        ):
             with self.subTest(path=path):
                 reason = b.fresh_refusal_reason(path, vendor)
                 self.assertIsNotNone(reason)
@@ -245,6 +245,220 @@ class TestFreshGuard(unittest.TestCase):
             self.assertIsNotNone(reason)
             reason = b.fresh_refusal_reason(b.ROOT.parent, vendor)
             self.assertIsNotNone(reason)
+
+    def test_protected_artifact_areas_refused(self):
+        vendor = b.ROOT / "vendor" / "omnivoice.cpp"
+        artifact_paths = (
+            b.paths.artifacts_root(),
+            b.paths.inputs_root(),
+            b.paths.inputs_root() / "raw" / "nested",
+            b.paths.derived_root(),
+            b.paths.runs_root(),
+            b.paths.releases_root(),
+            b.paths.cache_root(),
+            b.paths.logs_root(),
+            b.paths.scratch_root(),
+            b.paths.artifacts_root() / "unlisted",
+        )
+        for path in artifact_paths:
+            with self.subTest(path=path):
+                reason = b.fresh_refusal_reason(path, vendor)
+                self.assertIsNotNone(reason)
+                self.assertIn("protected artifact area", reason or "")
+
+    def test_protected_project_areas_refused(self):
+        vendor = b.ROOT / "vendor" / "omnivoice.cpp"
+        for name in ("eval", "configs", "mita", "docs", "scripts", "requirements", ".git", ".venv"):
+            for path in (b.ROOT / name, b.ROOT / name / "nested"):
+                with self.subTest(path=path):
+                    reason = b.fresh_refusal_reason(path, vendor)
+                    self.assertIsNotNone(reason)
+                    self.assertIn("protected project area", reason or "")
+
+    def test_default_vendor_build_dirs_allowed_even_partial(self):
+        with tempfile.TemporaryDirectory() as td:
+            vendor = Path(td) / "vendor"
+            vendor.mkdir()
+            for name in ("build", "build-cuda", "build-custom"):
+                build = vendor / name
+                build.mkdir()
+                (build / "partial.txt").write_text("x", encoding="utf-8")
+                with self.subTest(name=name):
+                    self.assertIsNone(b.fresh_refusal_reason(build, vendor))
+
+    def test_cmake_build_dir_allowed(self):
+        with tempfile.TemporaryDirectory() as td:
+            vendor = Path(td) / "vendor"
+            vendor.mkdir()
+            for marker in ("CMakeCache.txt", "CMakeFiles", "build.ninja"):
+                build = Path(td) / f"build-{marker}"
+                build.mkdir()
+                if marker == "CMakeFiles":
+                    (build / marker).mkdir()
+                else:
+                    (build / marker).write_text("x", encoding="utf-8")
+                with self.subTest(marker=marker):
+                    self.assertIsNone(b.fresh_refusal_reason(build, vendor))
+
+    def test_unrecognized_directory_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            vendor = Path(td) / "vendor"
+            vendor.mkdir()
+            build = Path(td) / "not-a-build"
+            build.mkdir()
+            (build / "important.txt").write_text("data", encoding="utf-8")
+            reason = b.fresh_refusal_reason(build, vendor)
+            self.assertIsNotNone(reason)
+            self.assertIn("not a recognized CMake build directory", reason or "")
+
+
+class TestPackageTarget(unittest.TestCase):
+    def _make_repo(self, td, *build_ids):
+        repo = Path(td)
+        releases = repo / "artifacts" / "releases"
+        releases.mkdir(parents=True)
+        for index, build_id in enumerate(build_ids):
+            name = "current.json" if index == 0 else f"20261226T000000Z-r{index}.json"
+            (releases / name).write_text(
+                json.dumps({"schema_version": 1, "release_id": f"r{index}", "build_id": build_id}),
+                encoding="utf-8",
+            )
+        return repo
+
+    def test_promoted_build_targets_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._make_repo(td, "promoted-1", "promoted-old")
+            with mock.patch.object(b.paths, "REPO_ROOT", repo):
+                for build_id in ("promoted-1", "promoted-old"):
+                    base = repo / "artifacts" / "models" / build_id
+                    for target in (base, base / "build", base / "build" / "windows-x64" / "cuda"):
+                        with self.subTest(target=target):
+                            reason = b.package_refusal_reason(target)
+                            self.assertIsNotNone(reason)
+                            self.assertIn("promoted build", reason or "")
+                            self.assertIn(build_id, reason or "")
+                reason = b.package_refusal_reason(repo / "artifacts" / "models")
+                self.assertIsNotNone(reason)
+                self.assertIn("builds root", reason or "")
+
+    def test_tests_tree_and_tracked_root_files_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._make_repo(td, "promoted-1")
+            with mock.patch.object(b.paths, "REPO_ROOT", repo):
+                for target in (
+                    repo / "tests",
+                    repo / "tests" / "foo",
+                    repo / "README.md",
+                    repo / "pyproject.toml",
+                    repo / "MEMORY.md",
+                ):
+                    with self.subTest(target=target):
+                        reason = b.package_refusal_reason(target)
+                        self.assertIsNotNone(reason)
+
+    def test_unpromoted_targets_allowed(self):
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as outside:
+            repo = self._make_repo(td, "promoted-1")
+            with mock.patch.object(b.paths, "REPO_ROOT", repo):
+                new_target = (
+                    repo / "artifacts" / "models" / "new-build" / "build" / "windows-x64" / "cuda"
+                )
+                self.assertIsNone(b.package_refusal_reason(new_target))
+                self.assertIsNone(b.package_refusal_reason(new_target.parent))
+                self.assertIsNone(b.package_refusal_reason(Path(outside) / "pkg"))
+
+    def test_nonsensical_targets_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._make_repo(td, "promoted-1")
+            vendor = repo / "vendor" / "omnivoice.cpp"
+            with mock.patch.object(b.paths, "REPO_ROOT", repo):
+                for target in (
+                    repo,
+                    repo / "vendor",
+                    vendor,
+                    vendor / "sub",
+                    repo / "artifacts",
+                    repo / "artifacts" / "inputs",
+                    repo / "artifacts" / "logs" / "nested",
+                    repo / "eval",
+                    repo / "mita" / "build",
+                ):
+                    with self.subTest(target=target):
+                        self.assertIsNotNone(b.package_refusal_reason(target, vendor))
+
+    def test_package_refuses_promoted_target_even_directly(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._make_repo(td, "promoted-1")
+            target = repo / "artifacts" / "models" / "promoted-1" / "build" / "windows-x64" / "cuda"
+            tc = b.ToolchainInfo(backend="cuda", cc="cl", cxx="cl")
+            with (
+                mock.patch.object(b.paths, "REPO_ROOT", repo),
+                mock.patch.object(b, "IS_WINDOWS", False),
+                redirect_stderr(io.StringIO()) as err,
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                b.package(repo / "build", target, "cuda", tc, "86")
+            self.assertEqual(ctx.exception.code, 2)
+            self.assertIn("promoted build", err.getvalue())
+            self.assertFalse(target.exists())
+
+    def test_bare_package_flag_fails_before_build(self):
+        with (
+            mock.patch.object(sys, "argv", ["build_omnivoice_cpp", "--package"]),
+            mock.patch.object(b, "which_or_die") as which,
+            mock.patch.object(b, "ensure_clone") as clone,
+            redirect_stderr(io.StringIO()) as err,
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            b.main()
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn("--package requires an explicit destination", err.getvalue())
+        which.assert_not_called()
+        clone.assert_not_called()
+
+    def test_cli_package_into_promoted_build_refused_before_build(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._make_repo(td, "promoted-1")
+            target = repo / "artifacts" / "models" / "promoted-1" / "build" / "windows-x64" / "cuda"
+            with (
+                mock.patch.object(b.paths, "REPO_ROOT", repo),
+                mock.patch.object(
+                    sys, "argv",
+                    ["build_omnivoice_cpp", "--cuda", "--package", str(target)],
+                ),
+                mock.patch.object(b, "which_or_die") as which,
+                mock.patch.object(b, "ensure_clone") as clone,
+                redirect_stderr(io.StringIO()) as err,
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                b.main()
+            self.assertEqual(ctx.exception.code, 2)
+            self.assertIn("promoted build", err.getvalue())
+            self.assertIn("promoted-1", err.getvalue())
+            which.assert_not_called()
+            clone.assert_not_called()
+
+    def test_cli_package_to_unpromoted_target_accepted(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._make_repo(td, "promoted-1")
+            target = repo / "artifacts" / "models" / "new-build" / "build" / "windows-x64" / "cpu"
+            tc = b.ToolchainInfo(backend="cpu", cc="gcc", cxx="g++")
+            with (
+                mock.patch.object(b.paths, "REPO_ROOT", repo),
+                mock.patch.object(
+                    sys, "argv",
+                    ["build_omnivoice_cpp", "--cpu", "--skip-verify", "--package", str(target)],
+                ),
+                mock.patch.object(b, "which_or_die"),
+                mock.patch.object(b, "ensure_clone"),
+                mock.patch.object(b, "toolchain", return_value=tc),
+                mock.patch.object(b, "run", return_value=mock.Mock(returncode=0)),
+                mock.patch.object(b, "package") as pkg_call,
+                redirect_stdout(io.StringIO()),
+            ):
+                b.main()
+            pkg_call.assert_called_once()
+            self.assertEqual(pkg_call.call_args.args[1], target.resolve())
 
 
 class TestVendorStatusFilter(unittest.TestCase):
@@ -355,7 +569,7 @@ class TestVersionTxt(unittest.TestCase):
         self.assertIn("cuda arch:  86", lines)
         self.assertIn("nvcc:       nvcc: release 13.5", lines)
         text = "\n".join(lines)
-        self.assertIn("--cuda --package", text)
+        self.assertIn("--cuda --package artifacts/models/<new-build-id>/build/windows-x64/cuda", text)
         self.assertIn("cudart64", text)
         self.assertIn("cublas64", text)
         self.assertNotIn("MSYS2", text)
@@ -379,7 +593,10 @@ class TestVersionTxt(unittest.TestCase):
             "cpu", "gcc 14", "cmake", "2026-12-18", platform_name="linux-x64", windows=False,
         )
         self.assertIn("backend:    CPU (GGML_VULKAN=OFF)", lines)
-        self.assertIn("--cpu --package", "\n".join(lines))
+        self.assertIn(
+            "--cpu --package artifacts/models/<new-build-id>/build/linux-x64/cpu",
+            "\n".join(lines),
+        )
         note = b.runtime_note("cuda", False)
         self.assertIn("libcudart", note)
         self.assertIn("libcuda.so.1", note)

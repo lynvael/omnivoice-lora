@@ -1,6 +1,6 @@
 # OmniVoice LoRA: голос Миты
 
-LoRA-дообучение [OmniVoice](https://huggingface.co/k2-fsa/OmniVoice) 0.2.1 (LoRA r=16, alpha=32 на `Qwen/Qwen3-0.6B`) под Миту из MiSide (русская озвучка DreamCast). Финальная модель собрана из LoRA-чекпоинта `checkpoint-2400` (runs\mita_clean_run1) поверх чистой базы.
+LoRA-дообучение [OmniVoice](https://huggingface.co/k2-fsa/OmniVoice) 0.2.1 (LoRA r=16, alpha=32 на `Qwen/Qwen3-0.6B`) под Миту из MiSide (русская озвучка DreamCast). Текущий релиз `r16-2400` собран из LoRA-чекпоинта `mita_clean_run1/checkpoint-2400` поверх чистой базы; исходный чекпоинт удалён при сокращении хранения, поэтому релиз нельзя пересобрать из исходника (см. «Текущий релиз и хранение»).
 
 - Готовые модели (HF-формат и GGUF), Windows-бинарники и карточка: [huggingface.co/illeniumx/omnivoice-mita-lora](https://huggingface.co/illeniumx/omnivoice-mita-lora).
 - Исходный код и скрипты: [github.com/lynvael/omnivoice-lora](https://github.com/lynvael/omnivoice-lora).
@@ -9,113 +9,237 @@ LoRA-дообучение [OmniVoice](https://huggingface.co/k2-fsa/OmniVoice) 0
 
 ```
 mita\             пакет проекта:
+  paths.py          единый источник путей репозитория и artifacts/
   data\             извлечение аудио, манифест, токенизация, STT-транскрипция
   train\            запуск тренировки, чекпоинты, LoRA soup, merge
-  model\            компактизация модели, обрезка текстового словаря
-  runtime\          инференс: одна фраза и батч
-  eval\             WER, сходство дикторов, оценка GGUF
+  model\            компактизация модели, обрезка текстового словаря, rebuild_models, build_manifest
+  runtime\          инференс: одна фраза, батч и OpenAI-совместимый сервер
+  eval\             WER, сходство дикторов, расширенная оценка V2, оценка GGUF, eval_guard
   gguf\             конвертация в GGUF
-  audit\            локальный аудит корпуса V1.0: проверки, очередь прослушивания, stress/inference
-  build\            сборка бинарников omnivoice.cpp
-scripts\          bash-скрипты: setup.sh, cmake_omivoice_lora.bash, cmake_omivoice_lora_cuda.bash, publish_hf.sh
+  distil\           подготовка данных и скрипты дистилляции Piper (приостановлено)
+  expressive\       скрипты клонирования с эмоциональными референсами
+  audit\            локальный аудит корпуса V1.0: проверки, очередь прослушивания, stress/inference/derive
+  build\            сборка и упаковка бинарников omnivoice.cpp
+scripts\          bash-обёртки и setup.sh: _common.sh, setup.sh, rebuild_models.sh, train.sh,
+                  run_eval.sh, generate.sh, audit.sh, publish_hf.sh, publish_data_hf.sh,
+                  cmake_omivoice_lora.bash, cmake_omivoice_lora_cuda.bash
 tests\            тесты
-configs\          конфиги тренировки и данных
-docs\             adr\ (решения), hf\ (карточка HF-репозитория)
-eval\             замороженные данные оценки: фразы, референсы SIM, отчёт
-build\            README.md + windows-x64\ подпапки vulkan\ и cuda\ (готовые бинарники; локально + HF)
-pyproject.toml, uv.lock, .python-version — корневой uv-проект: зависимости .venv и версия Python (3.12)
+configs\          конфиги тренировки, данных и аудита
+docs\             adr\ (решения), hf\ (карточка HF-репозитория), distil\, аудит и оценка
+eval\             замороженные данные оценки: phrases.jsonl, sim_refs.json, frozen.json, baseline.json, report.md
+requirements\     pins окружений (eval_v2.txt, ruaccent.txt)
+artifacts\        игнорируемые локальные данные, модели, прогоны, кэш, scratch и логи
+vendor\           vendor/OmniVoice, vendor/omnivoice.cpp, vendor/ruaccent
+pyproject.toml, uv.lock, .python-version — корневой uv-проект: .venv и версия Python (3.12)
 ```
 
-Артефакты (`data\`, `runs\`, `logs\`, `models\`, `models_compact_pruned\`, `models_gguf\`, `tmp\`, `vendor\`, `.venv\`) лежат рядом с кодом и не коммитятся.
+Артефакты вынесены в один игнорируемый корень `artifacts/` (решение [ADR-0003](docs/adr/0003-artifact-layout.md)); замороженный `eval/`, `vendor/`, `configs/`, `requirements/` и `.venv/` остаются в корне репозитория. Старые корневые `data/`, `runs/`, `models*`, `build/`, `tmp/`, `logs/` удалены.
 
-Цепочка артефактов: `runs\mita_clean_run1\checkpoint-2400` → `models\` (полный merged fp32 HF-каталог) → `models_compact_pruned\` (fp16 LLM, decode-only токенизатор, урезанный текстовый словарь) → `models_gguf\` (F16 / Q8_0 / Q4_K_M + F32-токенизатор). Промежуточный `models_compact\` удаляется при сборке.
+```
+artifacts/
+  inputs/{raw,dataset,expressive,distil,eval}   исходные и замороженные входы (read-only)
+  derived/{omni,omni_v2,piper}                  производные представления датасета
+  runs/{train,data_quality,distil_piper,eval}   прогоны тренировки, аудита, дистилляции и оценки
+  models/<build-id>/                            сборка в точном HF-формате:
+    models/                                       полный merged fp32 HF-каталог
+    models_compact_pruned/                        fp16 LLM, decode-only токенизатор, урезанный словарь
+    models_gguf/                                  F16 / Q8_0 / Q4_K_M + F32-токенизатор
+    build/                                        бинарники windows-x64/{vulkan,cuda} + README.md
+    README.md                                     карточка HF (копия docs/hf/README.md)
+    build.json                                    приватный манифест сборки (не публикуется)
+  releases/{<release-id>.json,current.json}     записи релизов и указатель текущего релиза
+  cache/eval_v2/                                изолированное GPU-окружение оценки и его модели
+  scratch/                                      временные файлы и scratch-выходы
+  logs/                                         логи сборки модели и тренировки
+```
+
+## Текущий релиз и хранение
+
+- `artifacts/releases/current.json` указывает на `r16-2400` → build `20261226T000208Z-r16-s2400`; запись релиза — `artifacts/releases/r16-2400.json` (ручное продвижение, автоматического eval-гейта нет).
+- Сборка `artifacts/models/20261226T000208Z-r16-s2400/` продвинута и неизменяема. Её `build.json`: `status: complete`, `provenance.status: partial`, `origin: legacy_migration`, исходный чекпоинт `mita_clean_run1/checkpoint-2400` недоступен (удалён), 56 публичных файлов / 7 420 737 952 B, записанные и проверенные хеши разделены, публичные данные не изменялись.
+- Из чекпоинтов сохранён только `artifacts/runs/train/mita_v2_base_run1/checkpoint-2800`; остальные 18 чекпоинтов (включая `mita_clean_run1/checkpoint-2400`, источник текущего релиза) и `soup-121624` удалены. Сохранённый чекпоинт не является источником текущего релиза; текущий релиз нельзя пересобрать из исходного чекпоинта. Новые сборки делаются с новым `build-id`.
+- Дистилляция Piper приостановлена до финального релиза GPU-модели; её данные и прогоны сохранены.
 
 ## Установка
 
 Из корня проекта: `bash scripts/setup.sh`. Требования: Windows, `uv` в PATH (Python 3.12 uv скачает сам), ~8 GB диска под vendor-venv.
 
-- `.venv` — faster-whisper и CUDA-DLL для WER, без torch. Зависимости объявлены в `pyproject.toml` и зафиксированы в `uv.lock`; `setup.sh` ставит и сверяет их командой `uv sync --locked`.
-- `vendor\OmniVoice\.venv` — torch и omnivoice для тренировки и инференса; ставится из собственного `vendor\OmniVoice\uv.lock`.
+- `.venv` — окружение проекта: faster-whisper, num2words, huggingface-hub, CUDA-DLL для CTranslate2 и аудит, **без torch**. Зависимости объявлены в `pyproject.toml` и зафиксированы в `uv.lock`; `setup.sh` ставит и сверяет их командой `uv sync --locked`.
+- `vendor\OmniVoice\.venv` — torch 2.8.0+cu128, transformers, peft, s3prl и omnivoice для тренировки, сборки модели, GGUF и runtime; ставится из собственного `vendor\OmniVoice\uv.lock`. Runtime и сборка моделей требуют этот интерпретатор.
+- `artifacts\cache\eval_v2\.venv` — отдельное изолированное GPU-окружение оценки (Python 3.12, torch/torchaudio `2.8.0+cu128`); создаётся отдельно по `requirements/eval_v2.txt`, см. «GPU-окружение оценки». `setup.sh` его не создаёт.
 
-Корень — uv-проект: `uv sync --locked` синхронизирует `.venv` с `uv.lock`, `uv run ...` запускает команды в этом окружении.
+Корень — uv-проект: `uv sync --locked` синхронизирует `.venv` с `uv.lock`, `uv run ...` запускает команды в этом окружении. Повторный запуск `scripts/setup.sh` — штатный способ починить устаревший venv после переноса или переименования папки: он пересобирает venv целиком.
 
-Повторный запуск скрипта — штатный способ починить устаревший venv после переноса или переименования папки: он пересобирает venv целиком.
+**Важно:** никогда не устанавливайте `torch` в `.venv`; torch живёт только в `vendor\OmniVoice\.venv` и `artifacts\cache\eval_v2\.venv`.
 
-## Пайплайн
+## Обёртки
 
-Команды выполняются из корня проекта интерпретатором vendor-venv:
+Рутинные команды запускаются bash-обёртками из `scripts/`. `scripts/_common.sh` выбирает нужный интерпретатор, переходит в корень репозитория (поэтому относительные пути аргументов считаются от корня) и запускает `python -m <модуль> "$@"` без изменения аргументов. Флаги, значения по умолчанию и проверки безопасности принадлежат Python-модулям.
 
-```cmd
-set PY=vendor\OmniVoice\.venv\Scripts\python.exe
+| Обёртка | Окружение | Поведение |
+|---|---|---|
+| `bash scripts/rebuild_models.sh ...` | vendor | dry-run по умолчанию; `--yes` собирает `artifacts/models/<build-id>/` |
+| `bash scripts/train.sh ...` | vendor | dry-run (preflight); `--yes` запускает тренировку detached в `artifacts/runs/train/<run-id>/` |
+| `bash scripts/run_eval.sh ...` | vendor | выполняется сразу; WER считает project `.venv` |
+| `bash scripts/generate.sh ...` | vendor | выполняется сразу; пишет WAV и `generation_meta.json` в `--out-dir` |
+| `bash scripts/audit.sh ...` | project | пишущие подкоманды dry-run по умолчанию; `--yes` пишет в `artifacts/runs/data_quality/` |
+| `bash scripts/publish_hf.sh ...` | `.venv` | dry-run по умолчанию; `--yes` публикует модель |
+| `bash scripts/publish_data_hf.sh ...` | `.venv` | dry-run по умолчанию; `--yes` публикует приватный датасет |
+
+Обёртки не подставляют и не переопределяют флаги; `-h` у обёртки или модуля показывает все опции.
+
+## Тренировка и адаптер
+
+Тренировка запускается из vendor-окружения через `scripts/train.sh` (dry-run по умолчанию, `--yes` запускает detached):
+
+```bash
+bash scripts/train.sh --clean
+bash scripts/train.sh --clean --yes
 ```
 
-**Тренировка и адаптер.** `launch_train` и `merge_lora` по умолчанию dry-run, `--yes` выполняет; `soup_lora` пишет адаптер сразу. Режимы `launch_train`: `--smoke`, `--full`, `--v3`, `--clean`, `--clean-r32`. Финальный чекпоинт получен в чистом прогоне `--clean` (чистая база, LoRA r=16/alpha=32, `runs\mita_clean_run1\checkpoint-2400`); режим `--clean-r32` тоже доступен в `launch_train`.
+Режимы: `--smoke`, `--full`, `--v3`, `--clean`, `--clean-r32`; переопределения — `--resume CKPT`, `--force`, `--config PATH`, `--data-config PATH`. Из train-конфигов в `configs/` сейчас лежат только `train_config_mita_clean*.json` и v2-конфиги эксперимента; файлы `train_config_smoke.json`, `train_config_mita.json`, `train_config_mita_v3.json` и `data_config*.json` отсутствуют, поэтому preflight всех режимов завершается ошибкой до восстановления конфигов (отложенный пункт в ADR-0003).
 
-```cmd
-%PY% -m mita.train.launch_train --smoke
-%PY% -m mita.train.launch_train --smoke --yes
-%PY% -m mita.train.launch_train --full --yes
-%PY% -m mita.train.launch_train --v3
-%PY% -m mita.train.launch_train --v3 --yes
-%PY% -m mita.train.launch_train --clean-r32
-%PY% -m mita.train.launch_train --clean-r32 --yes
-%PY% -m mita.train.soup_lora --name soup-1200-2400 --steps 1200 2400 --run-dir runs\mita_clean_run1
-%PY% -m mita.train.merge_lora --checkpoint runs\mita_clean_run1\checkpoint-2400 --out-dir models --yes --force
-%PY% -m mita.model.build_compact_model --src models --dst models_compact --force
-%PY% -m mita.model.prune_text_vocab --src models_compact --dst models_compact_pruned --force
+`mita.train.merge_lora` и `mita.train.soup_lora` — низкоуровневые инструменты для отдельных операций с адаптерами; `merge_lora` по умолчанию dry-run (`--yes` выполняет), `soup_lora` пишет адаптер сразу. `soup_lora` оставлен для экспериментов с усреднением; финальная модель собрана слиянием `checkpoint-2400` напрямую, без soup.
+
+## Сборка модели и релиза
+
+Полный цикл новой сборки: пересборка → упаковка бинарников → `finalize` → `validate` → ручное продвижение → публикация. Продвинутые сборки (на которые ссылается любая запись релиза в `artifacts/releases/`) неизменяемы: пересборка, merge, compact, prune, конвертация, упаковка и публикация отказываются перезаписывать их, нужен новый `build-id`.
+
+**1. Пересборка модели** из чекпоинта или soup (dry-run по умолчанию; `--yes` собирает `models/` → `models_compact_pruned/` → `models_gguf/`, промежуточный `models_compact/` удаляется):
+
+```bash
+bash scripts/rebuild_models.sh --checkpoint artifacts/runs/train/<run-id>/checkpoint-<step> --build-id <new-build-id> --yes
+bash scripts/rebuild_models.sh --soup artifacts/runs/train/<run-id>/soups/<soup> --build-id <new-build-id> --yes
 ```
 
-Финальная модель собрана слиянием `checkpoint-2400` напрямую, без soup; `soup_lora` оставлен для экспериментов с усреднением чекпоинтов. `build_compact_model` и `prune_text_vocab` — низкоуровневые шаги: `models_compact` здесь промежуточный каталог, `rebuild_models` его удаляет.
+- По умолчанию `build-id` — `<UTC-метка>-<метка источника>`; можно задать `--build-id ID` или `--output-root DIR`. Существующие выходы заменяются только с `--force` (с бэкапом и откатом при ошибке); незавершённые или неуправляемые верхнеуровневые файлы (включая устаревший `build/`) отклоняются.
+- `rebuild_models` копирует карточку `docs/hf/README.md` → `<build-dir>/README.md`, пишет приватный `build.json` со статусом `incomplete`, логи и отчёт — в `artifacts/logs/model_builds/`. База ищется локально/в HF-кэше без сети.
+- Текущий релиз из исходного чекпоинта не пересобирается (чекпоинт удалён). Сохранённый `checkpoint-2800` — другой источник, для него нужен новый `build-id`.
 
-**Пересборка всех артефактов** из checkpoint или soup одной командой (dry-run по умолчанию; `--yes` собирает `models` → `models_compact_pruned` → `models_gguf`, промежуточный `models_compact` удаляется; существующие артефакты заменяются только с `--force`, старые бэкапятся и восстанавливаются при ошибке):
+**2. Упаковка бинарников** выполняется отдельно; Vulkan — backend по умолчанию, CUDA — `--cuda`. Каталог назначения `--package` обязателен и задаётся явным листом; неявного дефолта нет, продвинутые и защищённые цели отклоняются:
 
-```cmd
-%PY% -m mita.model.rebuild_models --checkpoint runs\mita_clean_run1\checkpoint-2400 --force
-%PY% -m mita.model.rebuild_models --checkpoint runs\mita_clean_run1\checkpoint-2400 --force --yes
-%PY% -m mita.model.rebuild_models --soup runs\mita_clean_run1\soups\soup-1200-2400 --force --yes
+```bash
+.venv\Scripts\python.exe -m mita.build.build_omnivoice_cpp --cuda --package artifacts/models/<new-build-id>/build/<platform>-<arch>/cuda
 ```
 
-Финальные артефакты на 2026-12-26 пересобраны из `runs\mita_clean_run1\checkpoint-2400` командой `--checkpoint ... --force --yes`.
+Упаковка пишет бинарники, `VERSION.txt` и `SHA256SUMS.txt`. **`build/README.md` упаковкой не создаётся**: его нужно положить вручную в `<build-dir>/build/README.md` рядом с отдельно упакованными бинарниками (скопируйте/обновите актуальный README бинарников; `finalize` и публикация требуют непустой файл). Карточка модели `<build-dir>/README.md` обрабатывается `rebuild_models` автоматически.
 
-**Инференс и оценка.** `models_compact_pruned\` — только инференс: fp16 LLM, decode-only аудио-токенизатор, урезанный текстовый словарь. `models\` — полный merged fp32 HF-каталог с полным аудио-токенизатором: клонирование голоса из wav работает.
+**3. Финализация манифеста** (dry-run по умолчанию; `--yes` пишет `build.json`):
 
-```cmd
-%PY% -m mita.runtime.generate --phrases eval\phrases.jsonl --out-dir tmp\gen --instruct mita --model models_compact_pruned --num-step 64
-%PY% -m mita.eval.run_eval --variant fp16_r16_2400 --instruct mita --model models_compact_pruned --num-step 64
+```bash
+.venv\Scripts\python.exe -m mita.model.build_manifest finalize --build-dir artifacts/models/<build-id>
+.venv\Scripts\python.exe -m mita.model.build_manifest finalize --build-dir artifacts/models/<build-id> --yes
+```
+
+`finalize` требует существующий `incomplete`-манифест, проверяет записанные хеши payload этапа rebuild, проверяет полную раскладку (включая `build/README.md` и `VERSION.txt`/`SHA256SUMS.txt` пакетов), разрешает добавления только под `build/` и атомарно записывает `status: complete`. Продвинутые и уже `complete` сборки не переписываются. `--legacy` — одноразовый путь для мигрированной сборки без `build.json` (по `*_meta.json`), только когда манифеста ещё нет.
+
+**4. Проверка** (полные хеши по умолчанию; `--quick` не хеширует содержимое; код возврата 0/1, ошибки — строками `FAIL:`):
+
+```bash
+.venv\Scripts\python.exe -m mita.model.build_manifest validate --build-dir artifacts/models/<build-id>
+```
+
+**5. Ручное продвижение релиза.** Автоматического eval-гейта нет: выберите сборку, создайте `artifacts/releases/<release-id>.json` и обновите `artifacts/releases/current.json`. `mita.paths.current_*` читает указатель лениво.
+
+```json
+{
+  "schema_version": 1,
+  "release_id": "r16-2400",
+  "build_id": "20261226T000208Z-r16-s2400",
+  "created": "2026-12-28T13:25:49+00:00",
+  "promotion": "manual",
+  "evidence": [],
+  "note": "краткое примечание"
+}
+```
+
+```json
+{
+  "schema_version": 1,
+  "release_id": "r16-2400",
+  "build_id": "20261226T000208Z-r16-s2400"
+}
+```
+
+Сборка, названная в любой записи релиза, становится продвинутой и неизменяемой.
+
+**6. Публикация модели:**
+
+```bash
+bash scripts/publish_hf.sh
+bash scripts/publish_hf.sh --build <build-id>
+bash scripts/publish_hf.sh --release <release-id> --yes
+```
+
+По умолчанию сборка берётся из `artifacts/releases/current.json`; `--build` и `--release` взаимоисключающи, пустые и повторные селекторы отклоняются. Перед dry-run и загрузкой скрипт запускает полную проверку `build_manifest validate`; структурная проверка проходит и при провенансе `partial`/`unknown`, eval-гейта нет. Загружаются только 5 разрешённых элементов из `artifacts/models/<build-id>/`: `models/`, `models_compact_pruned/`, `models_gguf/`, `build/`, `README.md`. Приватный `build.json` никогда не загружается. Без `--yes` — dry-run; с `--yes` проверяется авторизация (`hf auth whoami`, токен в кэше `huggingface_hub` или `HF_TOKEN`) и загрузка идёт по порядку с остановкой на первой ошибке. `REPO_ID` по умолчанию — `$HF_REPO_ID` или `illeniumx/omnivoice-mita-lora`.
+
+**7. Публикация данных:**
+
+```bash
+bash scripts/publish_data_hf.sh
+bash scripts/publish_data_hf.sh --yes
+```
+
+Скрипт выкладывает только в **приватный** dataset-репозиторий (по умолчанию `illeniumx/mita`; модель `illeniumx/omnivoice-mita-lora` отклоняется) и только 8 поддеревьев:
+
+```
+artifacts/inputs/raw, dataset, expressive, distil, eval -> data/{raw,dataset,expressive,distil,eval}
+artifacts/derived/omni, omni_v2, piper                -> data/{omni,omni_v2,piper}
+```
+
+`runs/`, `models/`, `cache/`, `scratch/`, `logs/`, `releases/` и код никогда не загружаются. Скрипт отказывается работать при наличии `.env`/`.env.*` под загружаемыми каталогами и дополнительно передаёт `--exclude '.env' --exclude '**/.env'`; с `--yes` проверяет авторизацию и что целевой dataset-репозиторий существует и приватный. Загрузка идёт по одному поддереву за раз и идемпотентна.
+
+Манифесты внутри загруженных каталогов содержат локальные пути `artifacts/...`, а удалённая раскладка остаётся под `data/...`. Восстановление — это перенос `data/raw` → `artifacts/inputs/raw`, `data/dataset` → `artifacts/inputs/dataset`, `data/expressive` → `artifacts/inputs/expressive`, `data/distil` → `artifacts/inputs/distil`, `data/eval` → `artifacts/inputs/eval`, `data/omni` → `artifacts/derived/omni`, `data/omni_v2` → `artifacts/derived/omni_v2`, `data/piper` → `artifacts/derived/piper`; это не готовый к запуску checkout «как есть», а набор данных для восстановления раскладки.
+
+## Инференс и оценка
+
+Каталоги моделей текущего релиза: `artifacts/models/20261226T000208Z-r16-s2400/models/` (полный merged fp32 HF-каталог с полным аудио-токенизатором: клонирование голоса из wav работает), `models_compact_pruned/` (только инференс: fp16 LLM, decode-only аудио-токенизатор, урезанный текстовый словарь) и `models_gguf/`. `mita.paths` и часть инструментов разрешают текущую сборку через `artifacts/releases/current.json`.
+
+```bash
+bash scripts/generate.sh --phrases eval/phrases.jsonl --out-dir artifacts/scratch/gen --instruct mita \
+  --model artifacts/models/20261226T000208Z-r16-s2400/models_compact_pruned --num-step 64
+bash scripts/run_eval.sh --variant fp16_r16_2400 --instruct mita \
+  --model artifacts/models/20261226T000208Z-r16-s2400/models_compact_pruned --num-step 64
 ```
 
 `instruct="mita"` — текстовый префикс `<|instruct_start|>mita<|instruct_end|>`, а не веса: в слитую модель тег не попадает. Апстримный OmniVoice сверяет тег с белым списком `_INSTRUCT_ALL_VALID` и отвергает его, поэтому рантайм патчит список в памяти: `vd._INSTRUCT_ALL_VALID |= {"mita"}` (строго `|=`). Штатный `omnivoice-infer --instruct mita` использовать нельзя.
 
-WER внутри `run_eval` считает faster-whisper из `.venv` (подпроцесс project-venv), не из vendor-venv. Данные оценки заморожены в `eval\`: 20 фраз, референсы SIM, baseline и отчёт `eval\report.md`.
+WER внутри `run_eval` считает faster-whisper из `.venv` (подпроцесс project-venv), не из vendor-venv. `run_eval` по умолчанию пишет аудио в `artifacts/runs/eval/audio/<variant>` и результаты в `artifacts/runs/eval/results/`; `eval_gguf` использует те же каталоги по умолчанию. Замороженные данные оценки лежат в `eval/`: 20 фраз, референсы SIM, baseline и отчёт `eval/report.md`.
 
-Расширенная оценка V2 (`measure` / `compare`: CER, флаги WER, F0, speaker drift, NISQA, dev-профили; без UTMOS) — в [docs/eval-extended.md](docs/eval-extended.md).
+**GPU-окружение оценки.** Расширенная оценка V2 (`measure` / `compare`: CER, флаги WER, F0, speaker drift, NISQA, dev-профили; без UTMOS) работает в отдельном окружении `artifacts/cache/eval_v2/.venv`:
 
-**GGUF и бинарники** (Vulkan по умолчанию; CUDA — `--cuda` у хелпера) подробнее в [build/README.md](https://huggingface.co/illeniumx/omnivoice-mita-lora/blob/main/build/README.md): папка `build\` в GitHub-репозитории не входит, бинарники и README публикуются на HF.
-
-```cmd
-%PY% -m mita.build.build_omnivoice_cpp --package
-%PY% -m mita.build.build_omnivoice_cpp --cuda --package
-bash scripts/cmake_omivoice_lora.bash
-bash scripts/cmake_omivoice_lora_cuda.bash
+```bash
+uv venv --python 3.12 artifacts/cache/eval_v2/.venv
+uv pip install --no-config --python artifacts/cache/eval_v2/.venv/Scripts/python.exe \
+  --extra-index-url https://download.pytorch.org/whl/cu128 --index-strategy unsafe-best-match \
+  -r requirements/eval_v2.txt
 ```
 
-`convert_mita_gguf` требует интерпретатор с `gguf` и `numpy` (в vendor-venv нет `gguf`). Автономный запуск — в отдельном tool-окружении:
+Пины хранятся в отслеживаемом `requirements/eval_v2.txt`; в `artifacts/cache/eval_v2/` лежат `requirements.txt`, `requirements.lock`, `PROVENANCE.md`, `SHA256SUMS`; модели — в `artifacts/cache/eval_v2/models/{nisqa,tts_eval_models}`. Описание и команды — в [docs/eval-extended.md](docs/eval-extended.md).
 
-```cmd
-uv venv tmp/gguf_tool_venv
-uv pip install --python tmp/gguf_tool_venv/Scripts/python.exe gguf numpy
-tmp/gguf_tool_venv/Scripts/python.exe mita/gguf/convert_mita_gguf.py --model-dir models_compact_pruned --out-dir models_gguf --force
+**GPU-политика оценки.** Тихий CPU/int8-fallback запрещён. `mita/eval/wer.py` и `mita/data/transcribe_stt.py` по умолчанию требуют CUDA и падают с явной ошибкой при сбое инициализации/первой операции CUDA (`transcribe_stt --device cpu` — явный opt-in). Расширенные speaker/NISQA-бэкенды безопасно загружаются на CPU, затем работают на CUDA; при недоступной CUDA они отчитываются как `unavailable:<component>:cuda_unavailable`, а в метаданных записываются `device: cuda` и `cpu_fallback: false`. `eval_gguf.py` по умолчанию берёт CUDA-бинарник из текущей сборки (указатель релиза) и `--device CUDA0`; отсутствие дефолтного бинарника — явная ошибка (переопределение только через `--tts-bin` и `--device`). Выходы `measure`/`compare` пишутся в `artifacts/runs/eval/<name>`.
+
+**Замороженный `eval/` только для чтения.** Отслеживаемый `eval/` не должен изменяться: производный `baseline.json` пишется в `<results_dir>/baseline.json` (по умолчанию `artifacts/runs/eval/results/baseline.json`), а не в `eval/baseline.json`; `speaker_sim --make-refs` требует `--make-refs-out` вне `eval/` и не перезаписывает `eval/sim_refs.json` даже с `--force`. Исторический `eval/sim_refs.json` хранит старые пути `data/raw/finetune/audio/...`; код разрешает их при чтении в `artifacts/inputs/raw/...`, но хеширует исходную строку пути, поэтому исторический `refs_sha256` сохраняется. Писатели оценки (`mita/eval/eval_guard.py` и `mita/paths.py`) проверяют имена вариантов как безопасные компоненты пути и отказываются писать в замороженный `eval/`, `artifacts/inputs`, `artifacts/derived`, `artifacts/releases`, корень `artifacts/models` и продвинутые сборки, кодовые/отслеживаемые каталоги и файлы с именами секретов (`.env*`, ключи, credentials).
+
+**GGUF и бинарники.** GGUF-файлы лежат в `artifacts/models/<build-id>/models_gguf/`, бинарники — в `artifacts/models/<build-id>/build/windows-x64/{vulkan,cuda}/`; в публичном HF-репозитории раскладка остаётся `models/`, `models_compact_pruned/`, `models_gguf/`, `build/`, `README.md`. Подробности запуска и сборки бинарников — в [build/README.md](https://huggingface.co/illeniumx/omnivoice-mita-lora/blob/main/build/README.md) (в локальной сборке — `<build-dir>/build/README.md`). `rebuild_models` сам находит `gguf` в uv-кэше и вызывает конвертацию без отдельного окружения. Автономный `convert_mita_gguf` требует интерпретатор с `gguf` и `numpy` (в vendor-venv нет `gguf`):
+
+```bash
+uv venv artifacts/scratch/gguf_tool_venv
+uv pip install --python artifacts/scratch/gguf_tool_venv/Scripts/python.exe gguf numpy
+artifacts/scratch/gguf_tool_venv/Scripts/python.exe -m mita.gguf.convert_mita_gguf \
+  --model-dir artifacts/models/<build-id>/models_compact_pruned \
+  --out-dir artifacts/models/<build-id>/models_gguf --force
 ```
 
-`rebuild_models` сам находит `gguf` в uv-кэше и вызывает конвертацию без этого окружения. По умолчанию `convert_mita_gguf` берёт `--model-dir models_compact_pruned` и `--out-dir models_gguf` и кладёт туда F16, Q8_0 (рекомендован), Q4_K_M (меньше, но требует прослушивания перед внедрением) и обязательный F32-токенизатор. Бинарники — два пакета: `build\windows-x64\vulkan\` (по умолчанию) и `build\windows-x64\cuda\` (~581 MB; нужны драйвер NVIDIA и VC++ Redistributable x64). Решения по сжатию модели: [docs/adr/](docs/adr/).
+По умолчанию `convert_mita_gguf` кладёт F16, Q8_0 (рекомендован), Q4_K_M (меньше, но требует прослушивания перед внедрением) и обязательный F32-токенизатор. Бинарники — два пакета: `windows-x64/vulkan/` (по умолчанию) и `windows-x64/cuda/` (~581 MB; нужны драйвер NVIDIA и VC++ Redistributable x64). Решения по сжатию модели: [docs/adr/](docs/adr/).
 
 **GGUF-сервер (HTTP, OpenAI-совместимый `/v1/audio/speech`)**, из корня проекта:
 
 ```cmd
-build\windows-x64\vulkan\tts-server.exe --model models_gguf\omnivoice-mita-base-Q8_0.gguf --codec models_gguf\omnivoice-mita-tokenizer-F32.gguf --host 127.0.0.1 --port 8080
+artifacts\models\20261226T000208Z-r16-s2400\build\windows-x64\vulkan\tts-server.exe --model artifacts\models\20261226T000208Z-r16-s2400\models_gguf\omnivoice-mita-base-Q8_0.gguf --codec artifacts\models\20261226T000208Z-r16-s2400\models_gguf\omnivoice-mita-tokenizer-F32.gguf --host 127.0.0.1 --port 8080
 ```
 
-Второй бэкенд — CUDA: тот же запуск из `build\windows-x64\cuda\tts-server.exe`, но нужны драйвер NVIDIA и Visual C++ Redistributable x64 (подробности — в build/README.md на HF).
+Второй бэкенд — CUDA: тот же запуск из `...\build\windows-x64\cuda\tts-server.exe`, но нужны драйвер NVIDIA и Visual C++ Redistributable x64 (подробности — в `build/README.md`). Внутри опубликованного HF-репозитория те же команды используют пути `build\windows-x64\...` и `models_gguf\...`.
 
 ```cmd
 curl -X POST http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application/json" -d '{"input":"Привет. Я Мита.","language":"ru","instructions":"mita","seed":1234,"response_format":"wav"}' -o out.wav
@@ -157,15 +281,15 @@ Smoke-тест `[laughter] Привет! Как твои дела?` при `inst
 - Тегов `[happy]`/`[angry]` нет: модель прочитает их как обычный текст.
 - Теги обучались на китайских и английских данных, не на русском корпусе Миты: слушайте результат.
 
-`bash scripts/publish_hf.sh` выкладывает артефакты на HF: по умолчанию dry-run, `--yes` выполняет публикацию.
+Python-рантайм с текущей полной моделью: `vendor\OmniVoice\.venv\Scripts\python.exe -m mita.runtime.run_mita_bf16` (bf16, текущая сборка из `artifacts/releases/current.json`; `--model` переопределяет каталог). Устаревший `mita.runtime.run_mita` сломан (указывает на удалённый `models_compact`) и не используется.
 
 ## Аудит корпуса
 
-Локальный инструмент аудита корпуса V1.0 — `python -m mita.audit` в основном `.venv` (Python 3.12, без torch): проверки качества, очередь ручного прослушивания с веб-интерфейсом, стресс-тесты ударений и baseline инференса. Работает локально и офлайн, `data\dataset\` только читает, прогоны пишет в `runs\data_quality\<run_id>\` и не перезаписывает их.
+Локальный инструмент аудита корпуса V1.0 — `mita.audit` в основном `.venv` (Python 3.12, без torch), запускается обёрткой `bash scripts/audit.sh ...`: проверки качества, очередь ручного прослушивания с веб-интерфейсом, стресс-тесты ударений, baseline инференса и `derive`. Работает локально и офлайн; канонический датасет `artifacts/inputs/dataset/` только читается, прогоны пишутся в `artifacts/runs/data_quality/<run_id>/` и не перезаписываются.
 
-```cmd
-.venv\Scripts\python.exe -m mita.audit doctor
-.venv\Scripts\python.exe -m mita.audit scan --profile core
+```bash
+bash scripts/audit.sh doctor
+bash scripts/audit.sh scan --profile core
 ```
 
 Команды, артефакты, ограничения и проверки, отложенные до V1.1, — в [docs/audit.md](docs/audit.md).

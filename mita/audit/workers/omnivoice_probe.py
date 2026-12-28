@@ -36,7 +36,12 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[3]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from mita import paths  # noqa: E402
+
+ROOT = paths.repo_root()
 DEFAULT_DTYPE = "bfloat16"
 DEFAULT_DEVICE = "cpu"
 SUPPORTED_DTYPES = ("bfloat16", "float16", "float32")

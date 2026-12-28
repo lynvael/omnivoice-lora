@@ -1,6 +1,8 @@
 r"""Prune the text vocabulary of a compact Mita dir: keep Cyrillic + Latin + ASCII + punctuation.
 
-    python -m mita.model.prune_text_vocab --src models_compact --dst models_compact_pruned [--force] [--verify]
+    python -m mita.model.prune_text_vocab \
+        --src artifacts/models/<build-id>/models_compact \
+        --dst artifacts/models/<build-id>/models_compact_pruned [--force] [--verify]
 """
 
 import argparse
@@ -18,7 +20,12 @@ from pathlib import Path
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
-ROOT = Path(__file__).resolve().parents[2]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+
+ROOT = paths.repo_root()
 
 PARTIAL_SUFFIX = ".partial"
 OLD_SUFFIX = ".old"
@@ -69,14 +76,15 @@ def char_allowed(ch: str) -> bool:
 
 # ---------------------------------------------------------------- gate strings
 # (relpath, text fields): required gate core + optional strengtheners (warned if missing).
+_INPUTS_RAW_REL = (paths.inputs_root() / "raw").relative_to(paths.repo_root()).as_posix()
 GATE_FILES_REQUIRED = [
     ("eval/phrases.jsonl", ("text", "text_ref")),
-    ("data/raw/manifest_mita.jsonl", ("text", "text_final")),
+    (f"{_INPUTS_RAW_REL}/manifest_mita.jsonl", ("text", "text_final")),
 ]
 GATE_FILES_OPTIONAL = [
-    ("data/raw/finetune/manifest_train.jsonl", ("text",)),
-    ("data/raw/finetune/manifest_dev.jsonl", ("text",)),
-    ("data/raw/manifest.jsonl", ("text",)),
+    (f"{_INPUTS_RAW_REL}/finetune/manifest_train.jsonl", ("text",)),
+    (f"{_INPUTS_RAW_REL}/finetune/manifest_dev.jsonl", ("text",)),
+    (f"{_INPUTS_RAW_REL}/manifest.jsonl", ("text",)),
 ]
 
 INSTRUCT_TAGS = ["mita", "mita_kind", "mita_cap", "mita_shorthairs", "mita_dream",
@@ -307,6 +315,12 @@ def preflight(args):
         if not ok:
             die(f"{name}: {detail}")
 
+    src = (Path(args.src) if args.src else paths.current_build_root() / "models_compact").resolve()
+    dst = (Path(args.dst) if args.dst else paths.current_pruned_model_dir()).resolve()
+    if not args.verify:
+        reason = paths.protected_write_reason(dst)
+        check("dst is not a protected write target", reason is None, reason or str(dst))
+
     try:
         import safetensors  # noqa: F401
         import tokenizers  # noqa: F401
@@ -319,8 +333,6 @@ def preflight(args):
             "run with vendor\\OmniVoice\\.venv\\Scripts\\python.exe")
     check("interpreter has torch+safetensors+tokenizers", True, detail)
 
-    src = Path(args.src).resolve()
-    dst = Path(args.dst).resolve()
     check("src dir", src.is_dir(), str(src))
     check("src/dst do not overlap", not overlaps(src, dst), f"src={src} dst={dst}")
     for rel in (LLM_WEIGHTS, "config.json", "tokenizer.json", "tokenizer_config.json",
@@ -614,9 +626,9 @@ def run_build(ctx, gate_strings) -> dict:
             "GPU gate: render eval/phrases.jsonl from this dir and from the source with "
             "mita/runtime/generate.py --num-step 64 --instruct mita and compare the 20 "
             "wav_sha256 values (expect 20/20 identical)",
-            "GGUF: uv venv tmp/gguf_tool_venv + uv pip install gguf numpy, then "
-            "mita/gguf/convert_mita_gguf.py --model-dir models_compact_pruned "
-            "--out-dir models_gguf",
+            "GGUF: uv venv artifacts/scratch/gguf_tool_venv + uv pip install gguf numpy, then "
+            "mita/gguf/convert_mita_gguf.py --model-dir <build>/models_compact_pruned "
+            "--out-dir <build>/models_gguf",
         ],
     }
     timings["total"] = round(time.time() - t_start, 1)
@@ -773,10 +785,10 @@ def commit(dst: Path, partial: Path) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--src", default="models_compact",
-                    help="source model dir, read-only (default: %(default)s)")
-    ap.add_argument("--dst", default="models_compact_pruned",
-                    help="output model dir (default: %(default)s)")
+    ap.add_argument("--src", default=None,
+                    help="source model dir, read-only (default: <current build dir>/models_compact)")
+    ap.add_argument("--dst", default=None,
+                    help="output model dir (default: current build models_compact_pruned dir)")
     ap.add_argument("--force", action="store_true",
                     help="allow a non-empty --dst / delete a stale <dst>.partial")
     ap.add_argument("--verify", action="store_true",
@@ -812,16 +824,17 @@ def main() -> None:
     print("\nnext (vendor venv, from the repo root):")
     print("  # GPU gate: 20/20 wav sha256 must match between the two dirs")
     print("  vendor\\OmniVoice\\.venv\\Scripts\\python.exe mita\\runtime\\generate.py "
-          "--phrases eval\\phrases.jsonl --out-dir tmp\\gate_audio_src --instruct mita "
-          "--model models_compact --num-step 64")
+          f"--phrases eval\\phrases.jsonl --out-dir {paths.scratch_root() / 'gate_audio_src'} "
+          f"--instruct mita --model {ctx['src']} --num-step 64")
     print("  vendor\\OmniVoice\\.venv\\Scripts\\python.exe mita\\runtime\\generate.py "
-          "--phrases eval\\phrases.jsonl --out-dir tmp\\gate_audio_pruned --instruct mita "
-          "--model models_compact_pruned --num-step 64")
+          f"--phrases eval\\phrases.jsonl --out-dir {paths.scratch_root() / 'gate_audio_pruned'} "
+          f"--instruct mita --model {ctx['dst']} --num-step 64")
     print("  # GGUF:")
-    print("  uv venv tmp/gguf_tool_venv && uv pip install --python "
-          "tmp/gguf_tool_venv/Scripts/python.exe gguf numpy")
-    print("  tmp/gguf_tool_venv/Scripts/python.exe mita/gguf/convert_mita_gguf.py "
-          "--model-dir models_compact_pruned --out-dir models_gguf")
+    gguf_venv = paths.scratch_root() / "gguf_tool_venv"
+    print(f"  uv venv {gguf_venv} && uv pip install --python "
+          f"{gguf_venv / 'Scripts' / 'python.exe'} gguf numpy")
+    print(f"  {gguf_venv / 'Scripts' / 'python.exe'} mita/gguf/convert_mita_gguf.py "
+          f"--model-dir {ctx['dst']} --out-dir {ctx['dst'].with_name('models_gguf')}")
 
 
 if __name__ == "__main__":

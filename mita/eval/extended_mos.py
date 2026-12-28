@@ -105,6 +105,7 @@ class NisqaBackend:
         self._module: Any = None
         self._torch: Any = None
         self._librosa: Any = None
+        self._device = common.TORCH_DEVICE
         self._args: Any = None
         self._loaded = False
         self._load_error: str | None = None
@@ -193,6 +194,9 @@ class NisqaBackend:
         ok, error = self._verify_code()
         if not ok:
             return error
+        cuda_status, cuda_reason = common.torch_cuda_status()
+        if cuda_status != "ready":
+            return common.unavailable("nisqa", cuda_reason or cuda_status)
         return None
 
     def _weights_hash_ok(self, weights_path: Path) -> tuple[bool, str | None]:
@@ -230,6 +234,10 @@ class NisqaBackend:
         except ImportError as exc:
             self._load_error = common.unavailable("nisqa", f"package_missing:{common.exception_reason(exc)}")
             return False
+        cuda_status, cuda_reason = common.torch_cuda_status()
+        if cuda_status != "ready":
+            self._load_error = common.unavailable("nisqa", cuda_reason or cuda_status)
+            return False
         try:
             module_name = "_mita_verified_nisqa_lib_v1"
             module = types.ModuleType(module_name)
@@ -252,6 +260,7 @@ class NisqaBackend:
             model = module.NISQA_DIM(**model_args)
             model.load_state_dict(checkpoint["model_state_dict"], strict=True)
             model.eval()
+            model = model.to(self._device)
         except Exception as exc:
             self._load_error = common.failed("nisqa", f"load_failed:{common.exception_reason(exc)}")
             return False
@@ -326,8 +335,8 @@ class NisqaBackend:
                 int(self._args["ms_max_segments"]),
             )
             n_wins_value = int(np.asarray(n_wins).reshape(-1)[0])
-            batch = torch.as_tensor(segmented, dtype=torch.float32).unsqueeze(0)
-            n_wins_tensor = torch.tensor([n_wins_value], dtype=torch.long)
+            batch = torch.as_tensor(segmented, dtype=torch.float32, device=self._device).unsqueeze(0)
+            n_wins_tensor = torch.tensor([n_wins_value], dtype=torch.long, device=self._device)
             with torch.no_grad():
                 output = self._model(batch, n_wins_tensor)
             values = output.detach().cpu().numpy().astype(np.float64).reshape(-1)
@@ -363,6 +372,9 @@ class NisqaBackend:
         ok, error = self._weights_hash_ok(weights_path)
         if not ok:
             return "weights_hash_mismatch", error
+        cuda_status, cuda_reason = common.torch_cuda_status()
+        if cuda_status != "ready":
+            return cuda_status, common.unavailable("nisqa", cuda_reason or cuda_status)
         return "ready", None
 
     def _file_entries(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -409,6 +421,7 @@ class NisqaBackend:
             "status": status,
             "reason": reason,
             "dir": self.nisqa_dir.as_posix() if self.nisqa_dir is not None else None,
+            "device": self._device,
             "official_commit": NISQA_COMMIT,
             "archive_expected_sha256": NISQA_ARCHIVE_SHA256,
             "layouts": [list(layout) for layout in NISQA_LAYOUTS],

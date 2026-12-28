@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from mita import paths
 from mita.data import tokenize_shards as ts
 
 
@@ -18,7 +19,10 @@ def _parse(*argv: str):
 
 def test_default_layout_matches_canonical_omni_view() -> None:
     manifests, shards_root = ts.resolve_layout(_parse("--split", "train"))
-    base = (ts.ROOT / "data" / "omni").resolve()
+    base = (paths.derived_root() / "omni").resolve()
+    assert ts.DEFAULT_DATASET_DIR == paths.derived_root() / "omni"
+    assert ts.CALIB_DIR == paths.scratch_root() / "shards_calib"
+    assert ts.LOG_DIR == paths.logs_root()
     assert manifests == {
         "train": base / "manifest_train.jsonl",
         "dev": base / "manifest_dev.jsonl",

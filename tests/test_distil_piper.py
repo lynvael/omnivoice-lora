@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from mita import paths
 from mita.distil import build_piper_dataset as bd
 from mita.distil import train_piper as tp
 
@@ -508,10 +509,17 @@ def test_default_piper_python_paths() -> None:
 
 def test_parser_defaults_point_to_canonical_views() -> None:
     args = tp.build_parser().parse_args([])
-    assert args.dataset_dir == "data/piper"
-    assert args.audio_dir == "data/dataset/audio"
-    assert args.run_dir == "runs/distil_piper"
+    assert args.dataset_dir == str(paths.derived_root() / "piper")
+    assert args.audio_dir == str(paths.inputs_root() / "dataset" / "audio")
+    assert args.run_dir == str(paths.runs_root() / "distil_piper")
     assert args.dry_run is False
+
+
+def test_build_piper_dataset_parser_defaults() -> None:
+    args = bd.build_parser().parse_args([])
+    assert args.manifest == str(paths.inputs_root() / "distil" / "manifests" / "teacher_audio.jsonl")
+    assert args.out_dir == str(paths.derived_root() / "piper")
+    assert args.eval == str(paths.eval_root() / "phrases.jsonl")
 
 
 def test_build_train_command_flags_and_warmstart_resume_exclusion(tmp_path: Path) -> None:

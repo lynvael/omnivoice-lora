@@ -2,7 +2,7 @@
 """Reproducible build of the lynvael/omnivoice.cpp fork (branch mita).
 
 Usage: python -m mita.build.build_omnivoice_cpp [--vendor-dir DIR] [--build-dir DIR]
-       [--package [DIR]] [--cpu | --cuda [--cuda-arch ARCH]] [--fresh]
+       [--package DIR] [--cpu | --cuda [--cuda-arch ARCH]] [--fresh]
        [--install-deps] [--jobs N] [--skip-verify]
 
 Clones vendor/omnivoice.cpp from the fork at a pinned commit (no patch is applied),
@@ -24,8 +24,11 @@ path only applies when CMAKE_CUDA_ARCHITECTURES is unset. An explicit value make
 build deterministic and faster on the target GPU; --cuda-arch native detects GPUs at
 configure time.
 
-Release packages go to build/<platform>-<arch>/<backend>/ (vulkan, cpu, cuda) by default;
---package DIR overrides. The existing Vulkan package lives in build/windows-x64/vulkan/.
+Release packaging never writes implicitly: --package DIR requires an explicit leaf package
+directory, e.g. artifacts/models/<new-build-id>/build/<platform>-<arch>/<backend>
+(vulkan/cpu/cuda). Packaging refuses destinations overlapping a promoted build referenced
+by artifacts/releases/*.json (including artifacts/models/<build-id>); package into a new,
+unpromoted build ID instead and never modify a promoted build in place.
 Windows CUDA packages bundle the CUDA runtime DLLs (cudart/cublas/cublasLt) and use the
 MSVC runtime instead of the MSYS2 DLLs. Never runs `git commit`; the pinned tree is
 expected to be clean (local edits are warned about).
@@ -45,6 +48,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+
 REPO_URL = "https://github.com/lynvael/omnivoice.cpp.git"
 FORK_SLUG = "lynvael/omnivoice.cpp"
 FORK_BRANCH = "mita"
@@ -59,7 +67,7 @@ GGML_SHA = "9b044a1dabb929ba14444fab3fdff5ddebe067ee"
 IS_WINDOWS = sys.platform == "win32"
 EXE_SUFFIX = ".exe" if IS_WINDOWS else ""
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = paths.repo_root()
 
 BINARIES = ["omnivoice-tts", "tts-server", "quantize", "omnivoice-codec"]
 BACKENDS = ("vulkan", "cpu", "cuda")
@@ -169,14 +177,6 @@ def default_pkg_name():
     machine = platform.machine().lower()
     arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(machine, machine)
     return f"{plat}-{arch}"
-
-
-def default_package_dir(backend: str, root: Path | None = None) -> Path:
-    """build/<platform>-<arch>/<backend>; each backend owns its own release dir."""
-    if backend not in BACKENDS:
-        raise ValueError(f"unknown backend {backend!r}")
-    base = ROOT if root is None else root
-    return base / "build" / default_pkg_name() / backend
 
 
 def parse_cmake_cache_backend(cache_text: str) -> str | None:
@@ -909,29 +909,150 @@ def cmake_configure_command(
     return cmd
 
 
+_PROTECTED_TRACKED_DIRS = ("mita", "docs", "scripts", "requirements", ".git")
+_CMAKE_BUILD_MARKERS = ("CMakeCache.txt", "CMakeFiles", "build.ninja")
+
+
+def _paths_overlap(a: Path, b: Path) -> bool:
+    return a == b or a.is_relative_to(b) or b.is_relative_to(a)
+
+
+def _protected_project_areas(root_abs: Path) -> tuple[Path, ...]:
+    return (
+        paths.eval_root(),
+        paths.configs_root(),
+        paths.venv_root(),
+        *(root_abs / name for name in _PROTECTED_TRACKED_DIRS),
+    )
+
+
+def _protected_artifact_areas() -> tuple[Path, ...]:
+    return (
+        paths.artifacts_root(),
+        paths.inputs_root(),
+        paths.derived_root(),
+        paths.runs_root(),
+        paths.releases_root(),
+        paths.builds_root(),
+        paths.cache_root(),
+        paths.logs_root(),
+        paths.scratch_root(),
+    )
+
+
 def fresh_refusal_reason(build: Path, vendor: Path) -> str | None:
-    """Return why --fresh must not delete build, or None if it is safe."""
+    """Return why --fresh must not delete build, or None if it is safe.
+
+    Refuses the repo/vendor roots and their ancestors, tracked or frozen project
+    areas (eval, configs, mita, docs, scripts, requirements, .git, .venv), the
+    artifacts tree and its accessors, release markers, and nested git repos.
+    Otherwise build must be a disposable CMake build directory: missing or empty,
+    a build/build-* direct child of the vendor clone (so fresh/partial builds
+    work before CMakeCache.txt exists), or containing CMakeCache.txt, CMakeFiles,
+    or build.ninja.
+    """
     build_abs = build.resolve()
     vendor_abs = vendor.resolve()
-    root_abs = ROOT.resolve()
+    root_abs = paths.repo_root().resolve()
     if build_abs == root_abs or build_abs == vendor_abs:
         return f"--fresh refuses to delete {build} (project root / vendor root)"
     if root_abs.is_relative_to(build_abs) or vendor_abs.is_relative_to(build_abs):
         return f"--fresh refuses to delete {build}: it contains the project or the vendor tree"
-    release_root = root_abs / "build"
+    release_root = paths.builds_root().resolve()
     if build_abs == release_root or build_abs.is_relative_to(release_root):
         return f"--fresh refuses to delete {build}: it is under the release tree {release_root}"
+    for area in _protected_project_areas(root_abs):
+        area_abs = area.resolve()
+        if _paths_overlap(build_abs, area_abs):
+            return (f"--fresh refuses to delete {build}: it overlaps protected project area "
+                    f"{area_abs}")
+    for area in _protected_artifact_areas():
+        area_abs = area.resolve()
+        if _paths_overlap(build_abs, area_abs):
+            return (f"--fresh refuses to delete {build}: it overlaps protected artifact area "
+                    f"{area_abs}")
     if (build_abs / "VERSION.txt").exists() or (build_abs / "SHA256SUMS.txt").exists():
         return (f"--fresh refuses to delete {build}: it contains release markers "
                 "(VERSION.txt/SHA256SUMS.txt)")
     if (build_abs / ".git").exists():
         return f"--fresh refuses to delete {build}: it contains a .git directory"
-    return None
+    if not build_abs.exists():
+        return None
+    if not build_abs.is_dir():
+        return f"--fresh refuses to delete {build}: not a directory"
+    if build_abs.parent == vendor_abs and (
+        build_abs.name == "build" or build_abs.name.startswith("build-")
+    ):
+        return None
+    if any((build_abs / name).exists() for name in _CMAKE_BUILD_MARKERS):
+        return None
+    if not any(build_abs.iterdir()):
+        return None
+    return (f"--fresh refuses to delete {build}: not a recognized CMake build directory "
+            "(expected an empty dir, a build/build-* dir under the vendor clone, "
+            "or CMakeCache.txt/CMakeFiles/build.ninja)")
 
 
 def guard_fresh(build: Path, vendor: Path):
     """--fresh deletes a directory; refuse anything that is not a safe build dir."""
     reason = fresh_refusal_reason(build, vendor)
+    if reason:
+        die(reason)
+
+
+def package_refusal_reason(pkg: Path, vendor: Path | None = None) -> str | None:
+    """Return why --package must not write to pkg, or None if it is safe.
+
+    Refuses repo root, vendor tree, tracked/frozen project areas, the artifacts tree
+    (except unpromoted build dirs under artifacts/models), and any path that overlaps
+    a promoted build referenced by artifacts/releases/*.json (equal, inside, or
+    ancestor). Package into a new/unpromoted build dir instead.
+    """
+    pkg_abs = pkg.resolve()
+    root_abs = paths.repo_root().resolve()
+    if pkg_abs == root_abs or root_abs.is_relative_to(pkg_abs):
+        return f"--package refuses to write to {pkg}: it is or contains the project root"
+    vendor_roots = [paths.vendor_root().resolve()]
+    if vendor is not None:
+        vendor_roots.append(vendor.resolve())
+    for vendor_abs in vendor_roots:
+        if _paths_overlap(pkg_abs, vendor_abs):
+            return f"--package refuses to write to {pkg}: it overlaps the vendor tree {vendor_abs}"
+    artifacts_abs = paths.artifacts_root().resolve()
+    if pkg_abs == artifacts_abs or artifacts_abs.is_relative_to(pkg_abs):
+        return (f"--package refuses to write to {pkg}: it is or contains the artifacts root "
+                f"{artifacts_abs}")
+    builds_abs = paths.builds_root().resolve()
+    if pkg_abs == builds_abs:
+        return f"--package refuses to write to {pkg}: it is the builds root {builds_abs}"
+    for area in _protected_project_areas(root_abs):
+        area_abs = area.resolve()
+        if _paths_overlap(pkg_abs, area_abs):
+            return (f"--package refuses to write to {pkg}: it overlaps protected project area "
+                    f"{area_abs}")
+    for area in _protected_artifact_areas():
+        area_abs = area.resolve()
+        if area_abs in (artifacts_abs, builds_abs):
+            continue
+        if _paths_overlap(pkg_abs, area_abs):
+            return (f"--package refuses to write to {pkg}: it overlaps protected artifact area "
+                    f"{area_abs}")
+    for build_id in sorted(paths.promoted_build_ids()):
+        build_dir = (builds_abs / build_id).resolve()
+        if _paths_overlap(pkg_abs, build_dir):
+            return (
+                f"--package refuses to write to {pkg}: it overlaps promoted build {build_id!r} "
+                f"({build_dir}); package into a new/unpromoted build directory and never "
+                "modify a promoted build in place; use a new build ID instead"
+            )
+    shared_reason = paths.protected_write_reason(pkg_abs)
+    if shared_reason:
+        return f"--package refuses to write to {pkg}: {shared_reason}"
+    return None
+
+
+def guard_package(pkg: Path, vendor: Path | None = None) -> None:
+    reason = package_refusal_reason(pkg, vendor)
     if reason:
         die(reason)
 
@@ -979,7 +1100,12 @@ def version_txt_lines(
 ) -> list[str]:
     use_windows = IS_WINDOWS if windows is None else windows
     plat = default_pkg_name() if platform_name is None else platform_name
-    rebuild_flags = {"vulkan": "--package", "cpu": "--cpu --package", "cuda": "--cuda --package"}[backend]
+    pkg_hint = f"artifacts/models/<new-build-id>/build/{plat}/{backend}"
+    rebuild_flags = {
+        "vulkan": f"--package {pkg_hint}",
+        "cpu": f"--cpu --package {pkg_hint}",
+        "cuda": f"--cuda --package {pkg_hint}",
+    }[backend]
     lines = [
         f"omnivoice.cpp fork ({FORK_SLUG}, branch {FORK_BRANCH})",
         f"fork:       {REPO_URL.removesuffix('.git')}",
@@ -1079,6 +1205,7 @@ def package_extras(pkg: Path, expected: set[str]) -> list[str]:
 
 
 def package(build: Path, pkg: Path, backend: str, tc: ToolchainInfo, cuda_arch: str | None = None):
+    guard_package(pkg)
     pkg.mkdir(parents=True, exist_ok=True)
     copied = []
     for name in BINARIES:
@@ -1147,16 +1274,19 @@ def main():
             "Backends: default Vulkan (-DGGML_VULKAN=ON); --cpu (GGML_VULKAN=OFF); "
             "--cuda (GGML_CUDA=ON, Windows MSVC cl.exe + nvcc, Linux gcc/g++ + nvcc).\n"
             "Default build dirs: <vendor-dir>/build (Vulkan/CPU), <vendor-dir>/build-cuda (CUDA).\n"
-            "Default package dirs: build/<platform>-<arch>/{vulkan,cpu,cuda}.\n"
+            "Default build dirs as above; package destinations are never defaulted into a build.\n"
             "CUDA arch defaults to 86 (RTX 3060 Ti = sm_86); override with --cuda-arch "
             "(e.g. native). Vendor CMake otherwise builds a multi-arch fat binary, and "
             "GGML_NATIVE does not override an explicit CMAKE_CUDA_ARCHITECTURES.\n"
+            "--package DIR requires an explicit leaf destination DIR (e.g. "
+            "artifacts/models/<new-build-id>/build/<platform>-<arch>/<backend>); there is no "
+            "implicit default and promoted builds referenced by release records are never modified.\n"
             "CUDA prerequisites (manual): Windows: Visual Studio Build Tools 'Desktop development "
             "with C++' (MSVC v143+ x64) + NVIDIA CUDA Toolkit matching the driver; Linux: "
             "gcc/g++ + CUDA Toolkit (nvcc)."
         ),
     )
-    ap.add_argument("--vendor-dir", default=str(ROOT / "vendor" / "omnivoice.cpp"))
+    ap.add_argument("--vendor-dir", default=str(paths.vendor_root() / "omnivoice.cpp"))
     ap.add_argument("--build-dir", default=None,
                     help="default: <vendor-dir>/build (<vendor-dir>/build-cuda with --cuda)")
     backend_group = ap.add_mutually_exclusive_group()
@@ -1171,16 +1301,18 @@ def main():
                          "'native' detects GPUs at configure time, or a list like "
                          "'75-virtual;86-real')")
     ap.add_argument("--fresh", action="store_true",
-                    help="delete the build directory before configuring (refuses project/vendor/release trees)")
+                    help="delete the build directory before configuring (refuses protected project/artifact "
+                         "trees and unrecognized directories)")
     ap.add_argument("--install-deps", action="store_true",
                     help="install toolchain packages (Windows: pacman; Linux: apt, root only); "
                          "with --cuda prints manual MSVC/CUDA Toolkit instructions instead")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     ap.add_argument("--skip-verify", action="store_true", help="do not run the usage-banner check at the end")
     ap.add_argument("--package", nargs="?", const="", default=None, metavar="DIR",
-                    help="assemble a release dir (default: build/<platform>-<arch>/<backend>, "
-                         "backend = vulkan, cpu or cuda); explicit DIR wins; never deletes "
-                         "unrelated files like build/README.md")
+                    help="assemble a release into explicit leaf destination DIR (required; no "
+                         "default; refuses promoted builds and protected areas; e.g. "
+                         "artifacts/models/<new-build-id>/build/<platform>-<arch>/<backend>); "
+                         "never deletes unrelated files like build/README.md")
     args = ap.parse_args()
 
     try:
@@ -1197,6 +1329,15 @@ def main():
             ap.error(f"invalid --cuda-arch {args.cuda_arch!r}: {exc}")
 
     vendor = Path(args.vendor_dir).resolve()
+    pkg: Path | None = None
+    if args.package is not None:
+        if not args.package:
+            ap.error("--package requires an explicit destination directory "
+                     "(e.g. --package artifacts/models/<new-build-id>/build/<platform>-<arch>/<backend>)")
+        pkg = Path(args.package).resolve()
+        reason = package_refusal_reason(pkg, vendor)
+        if reason:
+            ap.error(reason)
     build = resolve_build_dir(vendor, backend, args.build_dir)
     check_build_cache(build, backend)
     if args.fresh:
@@ -1260,9 +1401,7 @@ def main():
                 die(f"{name} --help did not print a usage banner (exit {rc.returncode}):\n{out}",
                     rc.returncode)
 
-    if args.package is not None:
-        pkg = (Path(args.package).resolve() if args.package
-               else default_package_dir(backend).resolve())
+    if pkg is not None:
         package(build, pkg, backend, tc, cuda_arch)
 
     print(f"\nDone. Built {REPO_URL} at pinned {PINNED_SHA[:12]}; no patch applied and no "

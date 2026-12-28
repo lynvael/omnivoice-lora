@@ -1,5 +1,5 @@
-"""Transcribe Mita-family clips (data/raw/manifest.jsonl, is_mita=true) with faster-whisper (large-v3, ru).
-Output: data/raw/manifest_stt.jsonl, one line per clip: id, location, audio_path, stt_result."""
+"""Transcribe Mita-family clips (artifacts/inputs/raw/manifest.jsonl, is_mita=true) with faster-whisper (large-v3, ru).
+Output: artifacts/inputs/raw/manifest_stt.jsonl, one line per clip: id, location, audio_path, stt_result."""
 
 import argparse
 import json
@@ -10,9 +10,14 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parents[2]
-MANIFEST = ROOT / "data" / "raw" / "manifest.jsonl"
-OUT = ROOT / "data" / "raw" / "manifest_stt.jsonl"
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+
+ROOT = paths.repo_root()
+MANIFEST = paths.inputs_root() / "raw" / "manifest.jsonl"
+OUT = paths.inputs_root() / "raw" / "manifest_stt.jsonl"
 MODEL_NAME = "large-v3"
 LANGUAGE = "ru"
 BEAM_SIZE = 5
@@ -21,7 +26,7 @@ PROBE = np.zeros(1600, dtype=np.float32)  # 0.1 s of silence at 16 kHz
 
 if sys.platform == "win32":  # ctranslate2 CUDA DLLs are not on PATH by default
     for _pkg in ("cublas", "cudnn", "cuda_runtime", "cuda_nvrtc"):
-        _d = ROOT / ".venv" / "Lib" / "site-packages" / "nvidia" / _pkg / "bin"
+        _d = paths.venv_root() / "Lib" / "site-packages" / "nvidia" / _pkg / "bin"
         if _d.is_dir():
             os.environ["PATH"] = str(_d) + os.pathsep + os.environ["PATH"]
 
@@ -59,10 +64,12 @@ def main():
         try:
             model = WhisperModel(MODEL_NAME, device="cuda", compute_type="float16")
             list(model.transcribe(PROBE, language=LANGUAGE, beam_size=1)[0])  # probe first GPU op
-        except Exception as e:
-            print(f"[warn] CUDA failed ({type(e).__name__}: {e}); falling back to cpu/int8", file=sys.stderr)
-            device_used = "cpu"
-    if device_used == "cpu":
+        except Exception as exc:
+            raise RuntimeError(
+                f"CUDA ASR init failed for faster-whisper {MODEL_NAME} (device=cuda, compute_type=float16): "
+                f"{type(exc).__name__}: {exc}. CUDA is required; pass --device cpu explicitly to run on CPU."
+            ) from exc
+    else:
         model = WhisperModel(MODEL_NAME, device="cpu", compute_type="int8", cpu_threads=8)
     print(f"device: {device_used}")
 

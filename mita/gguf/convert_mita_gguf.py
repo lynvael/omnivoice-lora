@@ -1,6 +1,8 @@
 r"""Convert a pruned Mita HF dir to omnivoice.cpp GGUFs (base F16 + decode-only tokenizer F32).
 
-    python -m mita.gguf.convert_mita_gguf --model-dir models_compact_pruned --out-dir models_gguf [--inspect-only]
+    python -m mita.gguf.convert_mita_gguf \
+        --model-dir artifacts/models/<build-id>/models_compact_pruned \
+        --out-dir artifacts/models/<build-id>/models_gguf [--inspect-only]
     # tokenizer ships F32 only: quantize.exe casts it to unvalidated F16, never ship Q8/Q4 tokenizer GGUFs
 """
 
@@ -18,7 +20,12 @@ from typing import Any
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
-ROOT = Path(__file__).resolve().parents[2]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+
+ROOT = paths.repo_root()
 
 BASE_NAME = "omnivoice-mita-base-F16.gguf"
 TOK_NAME = "omnivoice-mita-tokenizer-F32.gguf"
@@ -394,10 +401,10 @@ def inspect(out_dir: Path) -> dict:
 def maybe_quantize(out_dir: Path, force: bool = False) -> None:
     """Run the quantize tool for BASE variants only; tokenizer stays F32 (aggregate quantize unvalidated)."""
     builds = [
-        ROOT / "vendor" / "omnivoice.cpp" / "build" / "quantize.exe",
-        ROOT / "vendor" / "omnivoice.cpp" / "build" / "quantize",
-        ROOT / "vendor" / "omnivoice.cpp" / "build" / "Release" / "quantize.exe",
-        ROOT / "vendor" / "omnivoice.cpp" / "build" / "cuda" / "quantize.exe",
+        paths.vendor_root() / "omnivoice.cpp" / "build" / "quantize.exe",
+        paths.vendor_root() / "omnivoice.cpp" / "build" / "quantize",
+        paths.vendor_root() / "omnivoice.cpp" / "build" / "Release" / "quantize.exe",
+        paths.vendor_root() / "omnivoice.cpp" / "build" / "cuda" / "quantize.exe",
     ]
     binary = next((b for b in builds if b.is_file()), None)
     plan = [
@@ -409,7 +416,7 @@ def maybe_quantize(out_dir: Path, force: bool = False) -> None:
         print("[QUANT] Hiyuki: once Morney's build exists, run (from the repo root):")
         for src_name, dst_name, qtype in plan:
             print(f"          vendor\\omnivoice.cpp\\build\\quantize.exe "
-                  f"models_gguf\\{src_name} models_gguf\\{dst_name} {qtype}")
+                  f"{out_dir / src_name} {out_dir / dst_name} {qtype}")
         print("[QUANT] then re-run this script with --inspect-only to echo sizes/sha256.")
         return
     import subprocess
@@ -437,30 +444,35 @@ def maybe_quantize(out_dir: Path, force: bool = False) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--model-dir", default="models_compact_pruned",
-                    help="pruned HF dir from mita/model/prune_text_vocab.py (default: %(default)s)")
-    ap.add_argument("--out-dir", default="models_gguf", help="output dir (default: %(default)s)")
+    ap.add_argument("--model-dir", default=None,
+                    help="pruned HF dir from mita/model/prune_text_vocab.py "
+                         "(default: current build models_compact_pruned dir)")
+    ap.add_argument("--out-dir", default=None,
+                    help="output dir (default: current build models_gguf dir)")
     ap.add_argument("--force", action="store_true", help="overwrite existing outputs")
     ap.add_argument("--inspect-only", action="store_true",
                     help="only inspect existing GGUFs in --out-dir; write nothing")
     args = ap.parse_args()
 
-    model_dir = Path(args.model_dir).resolve()
-    out_dir = Path(args.out_dir).resolve()
+    model_dir = (Path(args.model_dir) if args.model_dir else paths.current_pruned_model_dir()).resolve()
+    out_dir = (Path(args.out_dir) if args.out_dir else paths.current_gguf_dir()).resolve()
     if args.inspect_only:
         if not out_dir.is_dir():
             die(f"{out_dir} does not exist")
         inspect(out_dir)
         return
+    reason = paths.protected_write_reason(out_dir)
+    if reason:
+        die(reason)
 
     try:
         import gguf  # noqa: F401
         import numpy  # noqa: F401
     except ImportError as e:
         die(f"needs the isolated tool env (gguf+numpy): {e}\n"
-            "  uv venv tmp/gguf_tool_venv\n"
-            "  uv pip install --python tmp/gguf_tool_venv/Scripts/python.exe gguf numpy\n"
-            "  tmp/gguf_tool_venv/Scripts/python.exe mita/gguf/convert_mita_gguf.py ...")
+            "  uv venv artifacts/scratch/gguf_tool_venv\n"
+            "  uv pip install --python artifacts/scratch/gguf_tool_venv/Scripts/python.exe gguf numpy\n"
+            "  artifacts/scratch/gguf_tool_venv/Scripts/python.exe mita/gguf/convert_mita_gguf.py ...")
     log("GGUF", f"gguf {importlib.metadata.version('gguf')}, python {sys.version.split()[0]}")
 
     for rel in ("config.json", "tokenizer.json", "model.safetensors",

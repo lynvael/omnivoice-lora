@@ -397,6 +397,7 @@ class AudioMetrics:
                 "f0": self.f0,
                 "speaker_dir": _path_str(self.speaker_dir),
                 "nisqa_dir": _path_str(self.nisqa_dir),
+                "device": common.TORCH_DEVICE,
             },
             "resampler": common.resampler_metadata(),
             "metric_keys": list(METRIC_KEYS),
@@ -417,6 +418,8 @@ class AudioMetrics:
                 "executes_code_from_input_dirs": "pinned_sha256_verified_only",
                 "input_dir_code_hash_verified": True,
                 "unavailable_metrics_substituted": False,
+                "torch_device": common.TORCH_DEVICE,
+                "cpu_fallback": False,
             },
             "technical": {
                 "algo_version": audit_config.TECHNICAL_ALGO_VERSION,

@@ -3,16 +3,16 @@
 
 Что делает
 ----------
-1) Читает строки Mita из ``data/raw/finetune/manifest_train.jsonl`` (поля ``id``,
+1) Читает строки Mita из ``artifacts/inputs/raw/finetune/manifest_train.jsonl`` (поля ``id``,
    ``text``), убирает дубли по точному тексту (оставляет первую строку-источник)
    и исключает тексты из held-out ``eval/phrases.jsonl``.
 2) Детерминированно сэмплирует ``--limit`` уникальных фраз (seed по умолчанию 42)
-   и пишет ``data/distil/texts/phrases.jsonl`` (phrase_id, source_id, source,
+   и пишет ``artifacts/inputs/distil/texts/phrases.jsonl`` (phrase_id, source_id, source,
    text, chars, utf8_bytes).
 3) Если не ``--texts-only``/``--dry-run``: для каждой фразы и каждого take
    1..``--takes`` генерирует mp3 через TTS API
    (``POST {API_BASE}/audio/speech``, модель по умолчанию ``fish-audio/s3-pro``),
-   пишет аудио в ``data/distil/audio/<safe_model>/<phrase_id>_<take:02d>.mp3``
+   пишет аудио в ``artifacts/inputs/distil/audio/<safe_model>/<phrase_id>_<take:02d>.mp3``
    и манифесты ``teacher_audio.jsonl``, ``failures.jsonl``, ``summary.json``.
 
 Только стандартная библиотека Python (без внешних зависимостей).
@@ -76,11 +76,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[2]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-SOURCE_DEFAULT = "data/raw/finetune/manifest_train.jsonl"
-EVAL_DEFAULT = "eval/phrases.jsonl"
-OUT_DIR_DEFAULT = "data/distil"
+from mita import paths  # noqa: E402
+
+ROOT = paths.repo_root()
+
+SOURCE_DEFAULT = str(paths.inputs_root() / "raw" / "finetune" / "manifest_train.jsonl")
+EVAL_DEFAULT = str(paths.eval_root() / "phrases.jsonl")
+OUT_DIR_DEFAULT = str(paths.inputs_root() / "distil")
 DEFAULT_LIMIT = 100
 DEFAULT_TAKES = 5
 DEFAULT_SEED = 42

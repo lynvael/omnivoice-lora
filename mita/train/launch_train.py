@@ -18,43 +18,48 @@ from typing import NoReturn
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
-ROOT = Path(__file__).resolve().parents[2]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from mita import paths  # noqa: E402
+
+ROOT = paths.repo_root()
 sys.path.insert(0, str(ROOT))
 from mita.data.tokenize_shards import GOPEN_REWRITE  # noqa: E402  single source of truth
 
-VENDOR = ROOT / "vendor" / "OmniVoice"
+VENDOR = paths.vendor_root() / "OmniVoice"
 VENV_PY = VENDOR / ".venv" / "Scripts" / "python.exe"
 ACCELERATE = VENDOR / ".venv" / "Scripts" / "accelerate.exe"
-DATA_CONFIG = ROOT / "configs" / "data_config.json"
-DATA_CONFIG_V3 = ROOT / "configs" / "data_config_v3.json"
-LOGS = ROOT / "logs"
-TMP = ROOT / "tmp"
+DATA_CONFIG = paths.configs_root() / "data_config.json"
+DATA_CONFIG_V3 = paths.configs_root() / "data_config_v3.json"
+LOGS = paths.logs_root()
+TMP = paths.scratch_root()
 
 MODES = {
     "smoke": {
-        "config": ROOT / "configs" / "train_config_smoke.json",
+        "config": paths.configs_root() / "train_config_smoke.json",
         "data_config": DATA_CONFIG,
-        "out": ROOT / "runs" / "mita_smoke",
+        "out": paths.runs_root() / "train" / "mita_smoke",
     },
     "full": {
-        "config": ROOT / "configs" / "train_config_mita.json",
+        "config": paths.configs_root() / "train_config_mita.json",
         "data_config": DATA_CONFIG,
-        "out": ROOT / "runs" / "mita_v1",
+        "out": paths.runs_root() / "train" / "mita_v1",
     },
     "v3": {
-        "config": ROOT / "configs" / "train_config_mita_v3.json",
+        "config": paths.configs_root() / "train_config_mita_v3.json",
         "data_config": DATA_CONFIG_V3,
-        "out": ROOT / "runs" / "mita_v3",
+        "out": paths.runs_root() / "train" / "mita_v3",
     },
     "clean": {
-        "config": ROOT / "configs" / "train_config_mita_clean.json",
+        "config": paths.configs_root() / "train_config_mita_clean.json",
         "data_config": DATA_CONFIG_V3,
-        "out": ROOT / "runs" / "mita_clean",
+        "out": paths.runs_root() / "train" / "mita_clean",
     },
     "clean-r32": {
-        "config": ROOT / "configs" / "train_config_mita_clean_r32.json",
+        "config": paths.configs_root() / "train_config_mita_clean_r32.json",
         "data_config": DATA_CONFIG_V3,
-        "out": ROOT / "runs" / "mita_clean_r32",
+        "out": paths.runs_root() / "train" / "mita_clean_r32",
     },
 }
 MIN_FREE_GB = 40.0
@@ -309,21 +314,28 @@ def build_cmd(mode: str, train_cfg: Path, data_config: Path, out: Path) -> tuple
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = ap.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--smoke", action="store_true", help="runs/mita_smoke + train_config_smoke.json (60 steps)")
-    mode.add_argument("--full", action="store_true", help="runs/mita_v1 + train_config_mita.json (1200 steps)")
     mode.add_argument(
-        "--v3", action="store_true", help="runs/mita_v3 + train_config_mita_v3.json + data_config_v3.json"
+        "--smoke", action="store_true", help="artifacts/runs/train/mita_smoke + train_config_smoke.json (60 steps)"
+    )
+    mode.add_argument(
+        "--full", action="store_true", help="artifacts/runs/train/mita_v1 + train_config_mita.json (1200 steps)"
+    )
+    mode.add_argument(
+        "--v3",
+        action="store_true",
+        help="artifacts/runs/train/mita_v3 + train_config_mita_v3.json + data_config_v3.json",
     )
     mode.add_argument(
         "--clean",
         action="store_true",
-        help="runs/mita_clean + train_config_mita_clean.json + data_config_v3.json (fresh base, 4800 steps)",
+        help="artifacts/runs/train/mita_clean + train_config_mita_clean.json + data_config_v3.json "
+             "(fresh base, 4800 steps)",
     )
     mode.add_argument(
         "--clean-r32",
         action="store_true",
         help=(
-            "runs/mita_clean_r32 + train_config_mita_clean_r32.json + data_config_v3.json "
+            "artifacts/runs/train/mita_clean_r32 + train_config_mita_clean_r32.json + data_config_v3.json "
             "(fresh base, r32/alpha64, 2400 steps)"
         ),
     )
