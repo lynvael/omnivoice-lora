@@ -1,0 +1,231 @@
+# Approved audit derive policy (owner decisions 4-6; 2026-12-27).
+# Global owner rule: trailing ")" / "(" -> "." (not duplicated after .!?…),
+# trailing "," -> "...", trailing ":" stays unchanged; only phrase end is touched.
+# Pending owner decisions 1-2 (exclude_candidate, review) stay "pending" until confirmed.
+schema_version = 1
+audio_root = "data/dataset"
+teacher_policy = "owner_bulk_keep"
+preserve_split = true
+excluded_classes = ["game_processed_voice", "alternate_delivery", "manual_exceptions"]
+
+[verdict_rules]
+keep = "include"
+fix_text = "include"
+review = "pending"
+exclude_candidate = "pending"
+regenerate = "pending"
+unreviewed = "pending"
+
+[exclusion_classes]
+default = "manual_exceptions"
+keep = "manual_exceptions"
+fix_text = "manual_exceptions"
+review = "manual_exceptions"
+exclude_candidate = "game_processed_voice"
+regenerate = "manual_exceptions"
+unreviewed = "manual_exceptions"
+
+[voice_groups]
+game = "game"
+teacher = "teacher"
+
+[text_policy]
+allow_keep_text_edits = true
+require_fix_text_override = true
+# Owner rule: brackets -> ".", comma -> "...", colon stays unchanged.
+trailing_replacement_enabled = true
+trailing_bracket_replacement = "."
+trailing_comma_replacement = "..."
+trailing_colon_replacement = "keep"
+
+[notes]
+p002_01 = "Ручное review-наблюдение по p002_01 («Опять...», вздох в конце): включён в ordinary по owner_bulk_keep; наблюдение сохранено, не исключён."
+
+[text_overrides."real_LocationDialogue_Location11_4_01"]
+original_text = "Прости,"
+status = "applied"
+text = "Прости"
+
+[text_overrides."real_LocationDialogue_Location11_8_01"]
+original_text = "Я тут ни при чём)"
+status = "applied"
+text = "Я тут ни при чём"
+
+[text_overrides."real_LocationDialogue_Location15_100_01"]
+original_text = "И понимать не хочу)"
+status = "applied"
+text = "И понимать не хочу"
+
+[text_overrides."real_LocationDialogue_Location15_130_01"]
+original_text = "Я о том,"
+status = "applied"
+text = "Я о том..."
+
+[text_overrides."real_LocationDialogue_Location1_36_01"]
+original_text = "А ещё… Тот телевизор — он был крут, но он так быстро сломался("
+status = "applied"
+text = "А ещё… Тот телевизор — он был крут, но он так быстро сломался"
+
+[text_overrides."real_LocationDialogue_Location1_42_01"]
+original_text = "Я бы хотела, чтобы ты посещал меня чаще.)"
+status = "applied"
+text = "Я бы хотела, чтобы ты посещал меня чаще!"
+
+[text_overrides."real_LocationDialogue_Location1_48_01"]
+original_text = "И хочу тебя увидеть, вживую..."
+status = "applied"
+text = "И хочу тебя увидеть... вживую..."
+
+[text_overrides."real_LocationDialogue_Location1_49_01"]
+original_text = "Жаль, что не могу("
+status = "applied"
+text = "Жаль, что не могу"
+
+[text_overrides."real_LocationDialogue_Location20_74_01"]
+original_text = "И когда открою,"
+status = "applied"
+text = "И когда открою"
+
+[text_overrides."real_LocationDialogue_Location3_105_01"]
+original_text = "Морковка:"
+status = "applied"
+text = "Морковка"
+
+[text_overrides."real_LocationDialogue_Location3_151_01"]
+original_text = "И теперь ты тут.)"
+status = "applied"
+text = "И теперь ты тут."
+
+[text_overrides."real_LocationDialogue_Location3_15_01"]
+original_text = "Ну я)"
+status = "applied"
+text = "Ну я"
+
+[text_overrides."real_LocationDialogue_Location3_167_01"]
+original_text = "И, кстати, да,"
+status = "applied"
+text = "И, кстати, да..."
+
+[text_overrides."real_LocationDialogue_Location3_203_01"]
+original_text = "Прости,"
+status = "applied"
+text = "Прости"
+
+[text_overrides."real_LocationDialogue_Location3_21_01"]
+original_text = "Давай побудем вместе)"
+status = "applied"
+text = "Давай побудем вместе"
+
+[text_overrides."real_LocationDialogue_Location3_225_01"]
+original_text = "Во-первых,"
+status = "pending_confirmation"
+note = "Звучит как «В-во-первых...» с заиканием; замена текста не согласована владельцем, оригинал сохранён."
+
+[text_overrides."real_LocationDialogue_Location3_228_01"]
+original_text = "«Зачем?»."
+status = "applied"
+text = "Зачем?"
+
+[text_overrides."real_LocationDialogue_Location3_232_01"]
+original_text = "Твоего мира.)"
+status = "applied"
+text = "Твоего мира."
+
+[text_overrides."real_LocationDialogue_Location3_291_01"]
+original_text = "Так что тут доступно всё,"
+status = "applied"
+text = "Так что тут доступно всё"
+
+[text_overrides."real_LocationDialogue_Location3_344_01"]
+original_text = "И тебе приятного аппетита)"
+status = "applied"
+text = "И тебе приятного аппетита"
+
+[text_overrides."real_LocationDialogue_Location3_358_01"]
+original_text = "И тут есть я)"
+status = "applied"
+text = "И тут есть я"
+
+[text_overrides."real_LocationDialogue_Location3_368_01"]
+original_text = "Прости, не подумала."
+status = "applied"
+text = "Прости... не подумала."
+
+[text_overrides."real_LocationDialogue_Location3_379_01"]
+original_text = "Кажусь?)"
+status = "applied"
+text = "Кажусь?"
+
+[text_overrides."real_LocationDialogue_Location3_386_01"]
+original_text = "Тебе покажется непривычным,"
+status = "applied"
+text = "Тебе покажется непривычным"
+
+[text_overrides."real_LocationDialogue_Location3_405_01"]
+original_text = "Чтобы тут всё было готово,"
+status = "applied"
+text = "Чтобы тут всё было готово"
+
+[text_overrides."real_LocationDialogue_Location3_43_01"]
+original_text = "Спасибо)"
+status = "applied"
+text = "Спасибо"
+
+[text_overrides."real_LocationDialogue_Location3_62_01"]
+original_text = "А моя порция кажется"
+status = "applied"
+text = "А моя порция кажется..."
+
+[text_overrides."real_LocationDialogue_Location3_9_01"]
+original_text = "Но почему-то ты оказался в другой версии игры,"
+status = "applied"
+text = "Но почему-то ты оказался в другой версии игры"
+
+[text_overrides."real_LocationDialogue_Location4_114_01"]
+original_text = "Я просто хочу,"
+status = "applied"
+text = "Я просто хочу..."
+
+[text_overrides."real_LocationDialogue_Location4_123_01"]
+original_text = "Просто..."
+status = "pending_confirmation"
+note = "Слово «просто» со вздохом в конце; конкретная замена не согласована владельцем, оригинал сохранён."
+
+[text_overrides."real_LocationDialogue_Location4_124_01"]
+original_text = "Этот мир —"
+status = "applied"
+text = "Этот мир..."
+
+[text_overrides."real_LocationDialogue_Location4_162_01"]
+original_text = "Мы можем"
+status = "applied"
+text = "Мы можем..."
+
+[text_overrides."real_LocationDialogue_Location4_219_01"]
+original_text = "Ой,"
+status = "applied"
+text = "Ой..."
+
+[text_overrides."real_LocationDialogue_Location4_222_01"]
+original_text = "Из интернета:"
+status = "applied"
+text = "Из интернета"
+
+[text_overrides."real_LocationDialogue_Location4_225_01"]
+original_text = "Но оказалось,"
+status = "applied"
+text = "Но оказалось..."
+note = "В комментарии замена указана с хвостовым пробелом («Но оказалось... »); пробел отброшен."
+needs_confirmation = true
+
+[text_overrides."real_LocationDialogue_Location4_295_01"]
+original_text = "Если ты хочешь,"
+status = "applied"
+text = "Если ты хочешь"
+
+[text_overrides."real_LocationDialogue_Location4_359_01"]
+original_text = "Ой, что?"
+status = "applied"
+text = "Ой... Что?"
+note = "Комментарий сформулирован как предложение («Поменял бы...»); применена цитата «Ой... Что?» с сохранением паузы."
+needs_confirmation = true

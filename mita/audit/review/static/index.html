@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mita audit — ручная проверка</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <!-- Mita audit review UI (replaces the earlier placeholder stub; fully local, no external requests). -->
+  <div class="app" id="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">M</span>
+        <div class="brand-text">
+          <h1>Mita audit — ручная проверка</h1>
+          <p class="run-summary" id="run-summary">Загрузка данных запуска…</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span class="mode-badge" id="mode-badge" hidden></span>
+        <button type="button" class="btn btn-quiet" id="refresh-button" title="Перечитать очередь, клипы и решения">Обновить</button>
+        <button type="button" class="btn btn-quiet" id="help-button" aria-haspopup="dialog" aria-controls="help-dialog">Горячие клавиши <kbd>?</kbd></button>
+      </div>
+    </header>
+
+    <div class="layout">
+      <aside class="panel queue-panel" aria-labelledby="queue-heading">
+        <div class="panel-head">
+          <div>
+            <h2 id="queue-heading">Очередь</h2>
+            <p class="panel-subtitle" id="queue-summary">Загрузка…</p>
+          </div>
+          <span class="count-pill" id="queue-shown-count" aria-label="Показано элементов из всех">0 / 0</span>
+        </div>
+
+        <form class="filters" id="filters-form" aria-label="Фильтры очереди" novalidate>
+          <label class="field field-search" for="filter-search">
+            <span>Поиск по тексту или clip_id</span>
+            <input type="search" id="filter-search" name="search" autocomplete="off" spellcheck="false" placeholder="Например: game_clean или слово из текста">
+          </label>
+          <div class="filter-grid">
+            <label class="field" for="filter-source">
+              <span>Источник</span>
+              <select id="filter-source" name="source"></select>
+            </label>
+            <label class="field" for="filter-queue">
+              <span>Очередь</span>
+              <select id="filter-queue" name="queue"></select>
+            </label>
+            <label class="field" for="filter-priority">
+              <span>Приоритет</span>
+              <select id="filter-priority" name="priority"></select>
+            </label>
+            <label class="field" for="filter-verdict">
+              <span>Вердикт / статус</span>
+              <select id="filter-verdict" name="verdict">
+                <option value="all">Все</option>
+                <option value="unreviewed">Без решения</option>
+                <option value="reviewed">С решением (любой)</option>
+                <option value="keep">keep</option>
+                <option value="review">review</option>
+                <option value="fix_text">fix_text</option>
+                <option value="regenerate">regenerate</option>
+                <option value="exclude_candidate">exclude_candidate</option>
+              </select>
+            </label>
+          </div>
+          <div class="filter-foot">
+            <span class="muted" id="filter-counts">—</span>
+            <button type="button" class="btn btn-link" id="filters-reset">Сбросить</button>
+          </div>
+        </form>
+
+        <p class="queue-note" id="queue-note" hidden role="status"></p>
+        <div class="queue-list" id="queue-list" role="list" aria-label="Элементы очереди"></div>
+      </aside>
+
+      <main class="panel clip-panel" aria-labelledby="clip-heading">
+        <div class="state-block empty-state" id="clip-empty">
+          <h2 id="clip-empty-title">Выберите элемент очереди</h2>
+          <p id="clip-empty-text">Загрузка очереди…</p>
+        </div>
+
+        <div class="state-block loading-state" id="clip-loading" hidden role="status">
+          <span class="spinner" aria-hidden="true"></span>
+          <span>Загрузка клипа…</span>
+        </div>
+
+        <div class="state-block error-state" id="clip-error" hidden role="alert">
+          <h2 id="clip-error-title">Не удалось загрузить клип</h2>
+          <p id="clip-error-message"></p>
+          <button type="button" class="btn" id="clip-retry-button">Повторить</button>
+        </div>
+
+        <div id="clip-content" hidden>
+          <header class="clip-head">
+            <div class="clip-head-main">
+              <p class="eyebrow">Клип</p>
+              <h2 id="clip-heading" class="mono clip-id"></h2>
+              <div class="meta-row" id="clip-meta"></div>
+            </div>
+            <div class="duration-block">
+              <span class="eyebrow">Длительность</span>
+              <span class="duration-value mono" id="clip-duration">—</span>
+              <span class="duration-sub" id="clip-duration-note"></span>
+            </div>
+          </header>
+
+          <section class="clip-section" aria-labelledby="clip-text-heading">
+            <div class="section-title-row">
+              <h3 id="clip-text-heading">Текст (оригинал, без изменений)</h3>
+              <span class="mono muted small" id="clip-text-sha"></span>
+            </div>
+            <p class="clip-text" id="clip-text"></p>
+          </section>
+
+          <section class="clip-section player-section" aria-labelledby="player-heading">
+            <div class="section-title-row">
+              <h3 id="player-heading">Прослушивание</h3>
+              <span class="muted small mono" id="player-range-readout"></span>
+            </div>
+            <div class="player-controls">
+              <button type="button" class="btn btn-primary" id="play-all-button">Целиком</button>
+              <button type="button" class="btn" id="play-context-button">Участок с контекстом</button>
+              <button type="button" class="btn" id="repeat-button" disabled>Повторить</button>
+              <button type="button" class="btn btn-quiet" id="pause-button" disabled>Пауза</button>
+              <label class="field field-inline" for="context-pad-input">
+                <span>Контекст ±</span>
+                <input type="number" id="context-pad-input" min="0" max="10" step="0.1" value="0.5" inputmode="decimal">
+                <span class="unit">с</span>
+              </label>
+            </div>
+            <div class="player-status-row">
+              <span class="mono" id="player-position">0.00 с / 0.00 с</span>
+              <span class="muted" id="audio-status">Аудио не загружено</span>
+            </div>
+            <div class="inline-error" id="audio-error" role="alert" hidden>
+              <span id="audio-error-message"></span>
+              <button type="button" class="btn btn-small" id="audio-retry-button">Повторить загрузку</button>
+            </div>
+            <p class="muted small player-hint">Цель участка: <span id="context-target-label">—</span>. <kbd>Пробел</kbd> — играть/пауза, <kbd>←</kbd>/<kbd>→</kbd> — сдвиг на 0.5 с.</p>
+          </section>
+
+          <section class="clip-section timeline-section" aria-labelledby="timeline-heading">
+            <div class="section-title-row">
+              <h3 id="timeline-heading">Временная шкала</h3>
+              <span class="mono muted small" id="timeline-readout">0.00 с / 0.00 с</span>
+            </div>
+            <div class="timeline" id="timeline">
+              <div class="timeline-track" id="timeline-track" role="slider" tabindex="0" aria-label="Позиция прослушивания на шкале" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+                <canvas class="timeline-wave" id="timeline-wave" aria-hidden="true"></canvas>
+                <div class="timeline-band timeline-band-item" id="timeline-item-band" hidden></div>
+                <div class="timeline-band timeline-band-context" id="timeline-context-band" hidden></div>
+                <div class="timeline-band timeline-band-play" id="timeline-play-band" hidden></div>
+                <div class="timeline-flags" id="timeline-flags"></div>
+                <div class="timeline-defects" id="timeline-defects"></div>
+                <div class="timeline-playhead" id="timeline-playhead" aria-hidden="true"></div>
+              </div>
+              <div class="timeline-ruler" id="timeline-ruler" aria-hidden="true"></div>
+            </div>
+            <div class="timeline-legend" aria-hidden="true">
+              <span><span class="legend-swatch legend-item"></span>участок очереди</span>
+              <span><span class="legend-swatch legend-context"></span>контекст</span>
+              <span><span class="legend-swatch legend-flag"></span>флаг</span>
+              <span><span class="legend-swatch legend-defect"></span>подтверждённый дефект</span>
+            </div>
+          </section>
+
+          <section class="clip-section" aria-labelledby="checks-heading">
+            <h3 id="checks-heading">Проверки</h3>
+            <div class="checks-grid" id="checks-list"></div>
+          </section>
+
+          <section class="clip-section" id="clip-errors-section" aria-labelledby="errors-heading" hidden>
+            <h3 id="errors-heading">Ошибки обработки</h3>
+            <ul class="error-list" id="clip-errors"></ul>
+          </section>
+
+          <section class="clip-section" aria-labelledby="flags-heading">
+            <div class="section-title-row">
+              <h3 id="flags-heading">Флаги</h3>
+              <span class="count-pill" id="flags-count">0</span>
+            </div>
+            <div class="flags-list" id="flags-list"></div>
+          </section>
+
+          <section class="clip-section">
+            <details class="metrics-details" id="metrics-details">
+              <summary>Метрики проверок</summary>
+              <div class="metrics-content" id="metrics-content"></div>
+            </details>
+          </section>
+        </div>
+      </main>
+
+      <aside class="panel decision-panel" aria-labelledby="decision-heading">
+        <div class="panel-head">
+          <div>
+            <h2 id="decision-heading">Решение</h2>
+            <p class="panel-subtitle" id="decision-subtitle">Выберите клип</p>
+          </div>
+        </div>
+
+        <div class="empty-state" id="decision-placeholder">
+          <p id="decision-placeholder-text">Откройте клип, чтобы посмотреть историю и записать вердикт.</p>
+        </div>
+
+        <div id="decision-content" hidden>
+          <div class="readonly-banner" id="readonly-banner" hidden role="note">
+            <strong>Только чтение.</strong> Сервер запущен без <code>--yes</code>: форма заблокирована, решения не сохраняются. Для записи запустите <code>python -m mita.audit review --run … --yes</code>.
+          </div>
+
+          <section class="decision-block" aria-labelledby="existing-heading">
+            <div class="section-title-row">
+              <h3 id="existing-heading">Текущее решение</h3>
+              <span class="muted small mono" id="decision-revision-info"></span>
+            </div>
+            <div id="existing-decision"></div>
+          </section>
+
+          <form id="decision-form" novalidate>
+            <fieldset id="decision-fieldset" class="form-fieldset">
+              <legend class="sr-only">Форма решения</legend>
+              <div id="dirty-indicator" class="dirty-indicator" hidden>Есть несохранённые изменения</div>
+              <div class="form-meta mono muted small" id="form-review-id"></div>
+
+              <fieldset class="verdict-fieldset">
+                <legend>Вердикт</legend>
+                <div class="verdict-list">
+                  <label class="verdict-option">
+                    <input type="radio" name="verdict" value="keep" id="verdict-keep">
+                    <span class="verdict-body">
+                      <span class="verdict-code mono">keep</span>
+                      <span class="verdict-desc">оставить клип</span>
+                      <kbd>1</kbd>
+                    </span>
+                  </label>
+                  <label class="verdict-option">
+                    <input type="radio" name="verdict" value="review" id="verdict-review">
+                    <span class="verdict-body">
+                      <span class="verdict-code mono">review</span>
+                      <span class="verdict-desc">на проверку</span>
+                      <kbd>2</kbd>
+                    </span>
+                  </label>
+                  <label class="verdict-option">
+                    <input type="radio" name="verdict" value="fix_text" id="verdict-fix_text">
+                    <span class="verdict-body">
+                      <span class="verdict-code mono">fix_text</span>
+                      <span class="verdict-desc">исправить текст</span>
+                      <kbd>3</kbd>
+                    </span>
+                  </label>
+                  <label class="verdict-option">
+                    <input type="radio" name="verdict" value="regenerate" id="verdict-regenerate">
+                    <span class="verdict-body">
+                      <span class="verdict-code mono">regenerate</span>
+                      <span class="verdict-desc">предложить перегенерировать</span>
+                      <kbd>4</kbd>
+                    </span>
+                  </label>
+                  <label class="verdict-option">
+                    <input type="radio" name="verdict" value="exclude_candidate" id="verdict-exclude_candidate">
+                    <span class="verdict-body">
+                      <span class="verdict-code mono">exclude_candidate</span>
+                      <span class="verdict-desc">предложить исключить</span>
+                      <kbd>5</kbd>
+                    </span>
+                  </label>
+                </div>
+                <p class="hint small muted"><code>regenerate</code> и <code>exclude_candidate</code> — предложения, а не действия.</p>
+              </fieldset>
+
+              <fieldset class="defects-fieldset">
+                <legend>Подтверждённые дефекты</legend>
+                <div class="defects-toolbar">
+                  <button type="button" class="btn btn-small" id="add-defect-button">Добавить дефект</button>
+                  <button type="button" class="btn btn-small" id="defect-from-flag-button">Взять из флага</button>
+                  <button type="button" class="btn btn-small" id="defect-from-position-button">Отметить позицию</button>
+                </div>
+                <div class="defects-list" id="defects-list"></div>
+                <p class="inline-error" id="defects-error" role="alert" hidden></p>
+              </fieldset>
+
+              <label class="field" for="decision-comment">
+                <span>Комментарий</span>
+                <textarea id="decision-comment" rows="4" spellcheck="true" placeholder="Что слышно, что подтверждено…"></textarea>
+              </label>
+              <div class="comment-foot muted small"><span id="comment-count">0 символов</span></div>
+
+              <label class="field" for="decision-reviewer">
+                <span>Reviewer</span>
+                <input type="text" id="decision-reviewer" autocomplete="off" spellcheck="false" maxlength="128" placeholder="local">
+              </label>
+
+              <div class="form-error" id="form-error" role="alert" hidden></div>
+
+              <div class="save-bar">
+                <button type="submit" class="btn btn-primary" id="save-button" disabled>Сохранить решение</button>
+                <span class="save-status" id="save-status" aria-live="polite"></span>
+              </div>
+              <p class="hint small muted"><kbd>Ctrl</kbd>+<kbd>Enter</kbd> — сохранить. Каждое сохранение создаёт новую ревизию.</p>
+            </fieldset>
+          </form>
+
+          <section class="decision-block" aria-labelledby="history-heading">
+            <details id="history-details">
+              <summary id="history-heading">История решений <span class="count-pill" id="history-count">0</span></summary>
+              <div class="history-list" id="decision-history"></div>
+            </details>
+          </section>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <dialog id="help-dialog" class="dialog" aria-labelledby="help-title">
+    <div class="dialog-head">
+      <h2 id="help-title">Горячие клавиши</h2>
+      <button type="button" class="btn btn-quiet btn-small" id="help-close-button">Закрыть</button>
+    </div>
+    <dl class="hotkey-list">
+      <div><dt><kbd>Пробел</kbd></dt><dd>Играть / пауза. Без активного фрагмента — участок с контекстом (или целиком), после паузы — продолжить.</dd></div>
+      <div><dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>Предыдущий / следующий элемент отфильтрованной очереди.</dd></div>
+      <div><dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>Сдвинуть позицию прослушивания на 0.5 с.</dd></div>
+      <div><dt><kbd>1</kbd>…<kbd>5</kbd></dt><dd>Выбрать вердикт: keep, review, fix_text, regenerate, exclude_candidate.</dd></div>
+      <div><dt><kbd>Ctrl</kbd>+<kbd>Enter</kbd></dt><dd>Сохранить решение (когда форма заполнена и изменена).</dd></div>
+      <div><dt><kbd>?</kbd></dt><dd>Открыть эту справку. <kbd>Esc</kbd> закрывает диалог.</dd></div>
+    </dl>
+    <p class="muted small">Клавиши не перехватываются при фокусе в полях ввода, при открытом диалоге и не мешают вводу комментария. Клик по шкале задаёт позицию; флаги на шкале выбираются кликом.</p>
+  </dialog>
+
+  <div id="toast-region" class="sr-only" role="status" aria-live="polite"></div>
+</body>
+</html>

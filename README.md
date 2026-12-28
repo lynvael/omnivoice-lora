@@ -15,6 +15,7 @@ mita\             пакет проекта:
   runtime\          инференс: одна фраза и батч
   eval\             WER, сходство дикторов, оценка GGUF
   gguf\             конвертация в GGUF
+  audit\            локальный аудит корпуса V1.0: проверки, очередь прослушивания, stress/inference
   build\            сборка бинарников omnivoice.cpp
 scripts\          bash-скрипты: setup.sh, cmake_omivoice_lora.bash, cmake_omivoice_lora_cuda.bash, publish_hf.sh
 tests\            тесты
@@ -155,3 +156,14 @@ Smoke-тест `[laughter] Привет! Как твои дела?` при `inst
 - Теги обучались на китайских и английских данных, не на русском корпусе Миты: слушайте результат.
 
 `bash scripts/publish_hf.sh` выкладывает артефакты на HF: по умолчанию dry-run, `--yes` выполняет публикацию.
+
+## Аудит корпуса
+
+Локальный инструмент аудита корпуса V1.0 — `python -m mita.audit` в основном `.venv` (Python 3.12, без torch): проверки качества, очередь ручного прослушивания с веб-интерфейсом, стресс-тесты ударений и baseline инференса. Работает локально и офлайн, `data\dataset\` только читает, прогоны пишет в `runs\data_quality\<run_id>\` и не перезаписывает их.
+
+```cmd
+.venv\Scripts\python.exe -m mita.audit doctor
+.venv\Scripts\python.exe -m mita.audit scan --profile core
+```
+
+Команды, артефакты, ограничения и проверки, отложенные до V1.1, — в [docs/audit.md](docs/audit.md).
