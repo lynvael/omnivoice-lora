@@ -262,9 +262,11 @@ root. Old root `data/`, `runs/`, `models/`, `models_compact_pruned/`, `models_gg
   `artifacts/models/<new-build-id>/build/<platform>-<arch>/cuda`); there is no implicit default,
   and promoted/protected destinations are refused. Packaging writes binaries plus `VERSION.txt`
   and `SHA256SUMS.txt`.
-- **`build/README.md` is manual:** packaging does not generate it. A non-empty
-  `<build-dir>/build/README.md` must be supplied alongside the separately packaged binaries;
-  `finalize` and publishing require it. The model card `<build-dir>/README.md` is copied from
+- **`build/README.md` has a tracked canonical source:** packaging still does not generate it.
+  The tracked `docs/build/README.md` is a byte-identical copy of the promoted build's
+  `build/README.md` (sha256 `c735a737a053933293eefd2422cc21e7db042c706d49061ae87244e6b2452db9`);
+  for a new build copy it to `<build-dir>/build/README.md` before `finalize`/publishing, which
+  require a non-empty file. The model card `<build-dir>/README.md` is copied from
   `docs/hf/README.md` by `rebuild_models`.
 
 ### Provenance
@@ -350,22 +352,34 @@ subcommands dry-run default, `--yes` to write), plus standalone `publish_hf.sh` 
   requires mapping `data/<name>` back to `artifacts/inputs/<name>` or `artifacts/derived/<name>`
   and is not a directly runnable checkout.
 
+### Follow-up resolutions
+
+- **Training configs restored:** `configs/train_config_smoke.json`, `train_config_mita.json`,
+  `train_config_mita_v3.json`, `data_config.json`, and `data_config_v3.json` were restored (from
+  before `c27c5f2`); the data configs point to
+  `C:/develop/omnivoice-lora/artifacts/derived/omni/shards/{train,dev}/data.lst` and stale
+  old-prefix paths inside those shard lists were repaired. `lt.check_data` passes for both data
+  configs; `launch_train` dry-run preflight passes for all modes (`--smoke`, `--full`, `--v3`,
+  `--clean`, `--clean-r32`); `tests/test_launch_train.py` passes. Legacy `--v3` keeps
+  `init_from_checkpoint` at the removed `models_warmstart`: its config check passes, but
+  warm-start training is unavailable after retention.
+- **Stress adapter default fixed:** `R32_ADAPTER_DEFAULT` and the dead checkpoint-1200 path were
+  removed. `--r32-adapter DIR` is optional, explicit-only, and must be an existing directory
+  (invalid paths fail fast before any target dir/write). Without it the probe models are
+  `r16-2400` and `clean-base`; `r32-1200` is skipped and recorded via
+  `skipped_models: ["r32-1200"]` / `skipped_models_note` in the plan, `settings.json`, and
+  `run.json` metadata/summary. With a valid directory `r32-1200` is included. See
+  `docs/audit.md`.
+
 ### Deferred / outstanding
 
 - **Evaluation identity linkage:** normalized evaluation records linked to build identity and
   any release evidence gate (ADR migration step 4) are not implemented.
-- **Stress default adapter:** the `stress` suite's default `--r32-adapter` points at
-  `artifacts/runs/train/mita_clean_r32_run1/checkpoint-1200`, which was deleted under retention;
-  an explicit `--r32-adapter DIR` to an available adapter is required for that probe model.
-- **Training configs:** `configs/` currently lacks `train_config_smoke.json`,
-  `train_config_mita.json`, `train_config_mita_v3.json`, and the data configs
-  (`data_config.json` / `data_config_v3.json`); all `train.sh` modes fail preflight until they
-  are restored. `tests/test_launch_train.py` has one known baseline failure from the missing
-  configs.
-- **Test environment split:** the project test suite (`.venv`) is not green at baseline:
-  3 `tests/test_eval_extended_audio.py` tests require torch/NISQA and pass only in the GPU
-  eval env with `EXTENDED_AUDIO_*` variables, plus the missing-config launch-train test. Keep
-  project and GPU test runs separate.
+- **Test environment split:** the project test suite (`.venv`) baseline is
+  `932 passed, 4 skipped, 3 failed`; the only failures are 3
+  `tests/test_eval_extended_audio.py` tests that require torch/NISQA and pass in the GPU eval
+  env with `EXTENDED_AUDIO_*` variables. The launch-train test no longer fails. Keep project
+  and GPU test runs separate.
 - **Legacy `run_mita`:** broken (points at the deleted `models_compact` dir); use
   `mita.runtime.run_mita_bf16` or the OpenAI-compatible server instead.
 - **work-ai CPU reference:** historical only; current eval code requires a CUDA host.

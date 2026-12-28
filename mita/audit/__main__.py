@@ -74,7 +74,15 @@ def build_parser() -> argparse.ArgumentParser:
     stress.add_argument("--with-audio", action="store_true", help="render a minimal audio demo subset (GPU)")
     stress.add_argument("--runs-dir", default=None, metavar="DIR", help="artifacts/runs/data_quality directory")
     stress.add_argument("--base-snapshot", default=None, metavar="DIR", help="local clean base snapshot path")
-    stress.add_argument("--r32-adapter", default=None, metavar="DIR", help="r32 LoRA adapter dir")
+    stress.add_argument(
+        "--r32-adapter",
+        default=None,
+        metavar="DIR",
+        help=(
+            "optional existing r32 LoRA adapter dir; adds the r32-1200 probe row "
+            "(default checkpoint-1200 was deleted under retention)"
+        ),
+    )
 
     inf = sub.add_parser("inference", help="r16-2400 BF16 baseline and factor plan (dry-run unless --yes)")
     inf.add_argument("--phrases", default=None, metavar="FILE", help="custom phrases JSONL (default: inference-v1)")

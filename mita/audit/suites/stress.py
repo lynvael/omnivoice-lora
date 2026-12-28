@@ -48,7 +48,11 @@ RUACCENT_MODEL_SIZE = "turbo3.1"
 RUACCENT_DEVICE = "CPU"
 BASE_SNAPSHOT_COMMIT = "3fc979d1cd72492cd679c5ac2611e0d7ac047ba1"
 BASE_SNAPSHOT_REL = Path("models--k2-fsa--OmniVoice") / "snapshots" / BASE_SNAPSHOT_COMMIT
-R32_ADAPTER_DEFAULT = paths.runs_root() / "train" / "mita_clean_r32_run1" / "checkpoint-1200"
+R32_MODEL_LABEL = "r32-1200"
+R32_SKIP_NOTE = (
+    "r32-1200 probe model skipped: pass --r32-adapter DIR with an existing r32 LoRA adapter "
+    "directory to include it (default checkpoint-1200 was deleted under ADR-0003 retention)"
+)
 AUDIO_DEMO_CASES = ("hom_dorogoy_a", "hom_dorogoy_b")
 AUDIO_MODEL_LABEL = "r16-2400"
 PROBE_TIMEOUT_S = 1800
@@ -101,13 +105,36 @@ def default_base_snapshot() -> Path:
     return cache_root / BASE_SNAPSHOT_REL
 
 
+def _resolve_r32_adapter(r32_adapter: str | Path | None) -> Path | None:
+    if r32_adapter is None:
+        return None
+    adapter = resolve_repo_path(r32_adapter)
+    if not adapter.is_dir():
+        raise StressError(
+            f"--r32-adapter directory does not exist: {display_path(adapter)}; "
+            "pass an existing r32 LoRA adapter directory or omit --r32-adapter to skip the "
+            f"{R32_MODEL_LABEL} probe model"
+        )
+    return adapter
+
+
+def _skipped_model_fields(specs: list[dict[str, Any]]) -> dict[str, Any]:
+    if any(spec["label"] == R32_MODEL_LABEL for spec in specs):
+        return {"skipped_models": [], "skipped_models_note": None}
+    return {"skipped_models": [R32_MODEL_LABEL], "skipped_models_note": R32_SKIP_NOTE}
+
+
+def _patched_labels(specs: list[dict[str, Any]]) -> list[str]:
+    return [spec["label"] for spec in specs if spec.get("patched_instruct_mode")]
+
+
 def default_model_specs(
     base_snapshot: str | Path | None = None,
     r32_adapter: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     base = resolve_repo_path(base_snapshot) if base_snapshot is not None else default_base_snapshot()
-    adapter = resolve_repo_path(r32_adapter) if r32_adapter is not None else R32_ADAPTER_DEFAULT
-    return [
+    adapter = _resolve_r32_adapter(r32_adapter)
+    specs: list[dict[str, Any]] = [
         {
             "label": "r16-2400",
             "role": "merged_full_r16_2400",
@@ -133,20 +160,24 @@ def default_model_specs(
                 "not stock-base behavior or acoustic comparison"
             ),
         },
-        {
-            "label": "r32-1200",
-            "role": "clean_base_plus_r32_lora_adapter",
-            "path": base,
-            "adapter": adapter,
-            "instruct_mode": "mita",
-            "patched_instruct_mode": True,
-            "instruct_note": (
-                "base snapshot + r32 LoRA adapter: 'mita' is accepted via the in-memory "
-                "patch_instruct('mita'); marked patched_instruct_mode; text-path markup check only, "
-                "not acoustic comparison"
-            ),
-        },
     ]
+    if adapter is not None:
+        specs.append(
+            {
+                "label": R32_MODEL_LABEL,
+                "role": "clean_base_plus_r32_lora_adapter",
+                "path": base,
+                "adapter": adapter,
+                "instruct_mode": "mita",
+                "patched_instruct_mode": True,
+                "instruct_note": (
+                    "base snapshot + r32 LoRA adapter: 'mita' is accepted via the in-memory "
+                    "patch_instruct('mita'); marked patched_instruct_mode; text-path markup check only, "
+                    "not acoustic comparison"
+                ),
+            }
+        )
+    return specs
 
 
 def _file_identity(path: Path) -> dict[str, Any]:
@@ -158,16 +189,22 @@ def _file_identity(path: Path) -> dict[str, Any]:
 
 def _instruct_policy(specs: list[dict[str, Any]]) -> dict[str, Any]:
     """Document which probe models rely on the in-memory ``mita`` whitelist patch."""
+    patched_labels = _patched_labels(specs)
+    note = (
+        (
+            f"{' and '.join(patched_labels)} probe results are marked patched_instruct_mode=true: "
+            "instruct 'mita' is only accepted via the in-memory whitelist patch, so these rows "
+            "must not be read as stock-base behavior or used for acoustic comparison"
+        )
+        if patched_labels
+        else "no probed model relies on the in-memory whitelist patch for 'mita'"
+    )
     return {
         "mita_whitelist_patch": (
             "patch_instruct('mita') is applied in memory for all probed models "
             "(mita/runtime applies the same patch for production)"
         ),
-        "note": (
-            "clean-base and r32-1200 probe results are marked patched_instruct_mode=true: "
-            "instruct 'mita' is only accepted via the in-memory whitelist patch, so these rows "
-            "must not be read as stock-base behavior or used for acoustic comparison"
-        ),
+        "note": note,
         "per_model": {
             spec["label"]: {
                 "instruct_mode": spec.get("instruct_mode", "mita"),
@@ -775,6 +812,7 @@ def build_stress_plan(
     r32_adapter: str | Path | None = None,
     audio_cases: list[str] | None = None,
 ) -> dict[str, Any]:
+    _resolve_r32_adapter(r32_adapter)
     runs_dir = _resolve_runs_dir(runs_dir_override)
     raw_cases, cases_source = _load_cases(cases_path)
     try:
@@ -783,6 +821,7 @@ def build_stress_plan(
         raise StressError(str(exc)) from exc
     target = resolve_target(runs_dir=runs_dir, run_id=run_id, out_dir=out_dir)
     specs = default_model_specs(base_snapshot, r32_adapter)
+    skipped = _skipped_model_fields(specs)
     pairs = sorted({case["pair_id"] for case in cases if case.get("pair_id")})
     audio_case_ids = list(audio_cases if audio_cases is not None else AUDIO_DEMO_CASES)
     if with_audio:
@@ -820,6 +859,7 @@ def build_stress_plan(
             }
             for spec in specs
         ],
+        **skipped,
         "instruct_policy": _instruct_policy(specs),
         "ruaccent": {
             "python": display_path(RUACCENT_PYTHON),
@@ -859,6 +899,8 @@ def format_stress_plan(plan: dict[str, Any]) -> str:
         adapter = f" + adapter {model['adapter']} (exists={model['adapter_exists']})" if model["adapter"] else ""
         marker = " [patched_instruct_mode]" if model.get("patched_instruct_mode") else ""
         lines.append(f"  {model['label']}: {model['path']} (exists={model['exists']}){adapter}{marker}")
+    if plan.get("skipped_models_note"):
+        lines.append(f"Note: {plan['skipped_models_note']}")
     ruaccent = plan["ruaccent"]
     lines.append(
         f"RUAccent: {ruaccent['python']} (exists={ruaccent['python_exists']}), "
@@ -909,6 +951,9 @@ def run_stress(
     ruaccent_runner: Callable[[list[dict[str, Any]]], dict[str, Any]] | None = None,
     tts_runner: Callable[[list[dict[str, Any]], Path, dict[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    _resolve_r32_adapter(r32_adapter)
+    specs = default_model_specs(base_snapshot, r32_adapter)
+    skipped = _skipped_model_fields(specs)
     probe_runner = probe_runner or default_probe_runner
     ruaccent_runner = ruaccent_runner or default_ruaccent_runner
     tts_runner = tts_runner or default_tts_runner
@@ -924,7 +969,6 @@ def run_stress(
     if with_audio:
         _validate_audio_cases(expanded, audio_case_ids)
 
-    specs = default_model_specs(base_snapshot, r32_adapter)
     target = resolve_target(runs_dir=runs_dir, run_id=run_id, out_dir=out_dir)
     run_dir: Path = target["run_dir"]
     suite_dir: Path = target["suite_dir"]
@@ -945,6 +989,7 @@ def run_stress(
             "with_audio": bool(with_audio),
             "models": [spec["label"] for spec in specs],
         },
+        **skipped,
         "artifacts": {},
     }
     try:
@@ -1013,6 +1058,13 @@ def run_stress(
                 issues.append(f"audio: {audio_errors} generation(s) failed")
         status = "complete" if not issues else "partial"
 
+        patched_labels = _patched_labels(specs)
+        patched_join = " and ".join(patched_labels)
+        patched_rows_note = (
+            f"{patched_join[:1].upper()}{patched_join[1:]} probe rows are marked patched_instruct_mode=true "
+            "('mita' is accepted only via the in-memory whitelist patch); do not use them for "
+            "stock-base behavior or acoustic comparison. Decide later whether to add a stock-instruct mode."
+        )
         model_provenance = [_model_provenance(spec, with_hashes=True) for spec in specs]
         settings = {
             "schema_version": SCHEMA_VERSION,
@@ -1032,6 +1084,7 @@ def run_stress(
                 ),
             },
             "models": model_provenance,
+            **skipped,
             "probe": {
                 "worker": "mita.audit.workers.omnivoice_probe",
                 "python": display_path(VENDOR_PYTHON),
@@ -1098,9 +1151,7 @@ def run_stress(
                         "rerun with --with-audio to render a demo subset."
                     )
                 ),
-                "Clean-base and r32-1200 probe rows are marked patched_instruct_mode=true "
-                "('mita' is accepted only via the in-memory whitelist patch); do not use them for "
-                "stock-base behavior or acoustic comparison. Decide later whether to add a stock-instruct mode.",
+                patched_rows_note,
             ],
             "versions": {"mita_audit": __version__, "python": sys.version.split()[0]},
         }
@@ -1126,9 +1177,8 @@ def run_stress(
         }
         run_meta["summary"] = {
             "probe_models": [spec["label"] for spec in specs],
-            "patched_instruct_mode_models": [
-                spec["label"] for spec in specs if spec.get("patched_instruct_mode")
-            ],
+            **skipped,
+            "patched_instruct_mode_models": patched_labels,
             "probe_summary": probe_summary,
             "ruaccent_summary": ruaccent_summary,
             "audio_generated": sum(1 for row in generation_rows if row["status"] == "ok") if with_audio else 0,
@@ -1148,6 +1198,8 @@ def run_stress(
             "audio_generated": run_meta["summary"]["audio_generated"],
             "issues": issues,
             "standalone": standalone,
+            "skipped_models": skipped["skipped_models"],
+            "skipped_models_note": skipped["skipped_models_note"],
         }
     except Exception as exc:
         run_meta["status"] = "failed"

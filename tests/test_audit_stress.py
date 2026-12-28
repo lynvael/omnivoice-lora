@@ -188,7 +188,7 @@ def fake_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (adapter_dir / "adapter_config.json").write_text("{}", encoding="utf-8")
 
     def fake_specs(base_snapshot: Any = None, r32_adapter: Any = None) -> list[dict[str, Any]]:
-        return [
+        specs = [
             {
                 "label": "r16-2400",
                 "role": "merged_full_r16_2400",
@@ -209,35 +209,85 @@ def fake_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
                     "clean base snapshot: 'mita' is not a stock base instruct, patched via whitelist only"
                 ),
             },
-            {
-                "label": "r32-1200",
-                "role": "clean_base_plus_r32_lora_adapter",
-                "path": base_dir,
-                "adapter": adapter_dir,
-                "instruct_mode": "mita",
-                "patched_instruct_mode": True,
-                "instruct_note": "base + r32 adapter: patched 'mita'",
-            },
         ]
+        if r32_adapter is not None:
+            specs.append(
+                {
+                    "label": "r32-1200",
+                    "role": "clean_base_plus_r32_lora_adapter",
+                    "path": base_dir,
+                    "adapter": adapter_dir,
+                    "instruct_mode": "mita",
+                    "patched_instruct_mode": True,
+                    "instruct_note": "base + r32 adapter: patched 'mita'",
+                }
+            )
+        return specs
 
     monkeypatch.setattr(stress_suite, "default_model_specs", fake_specs)
     monkeypatch.setattr(stress_suite.paths, "current_full_model_dir", lambda: model_dir)
     return root
 
 
-def test_default_model_specs_use_current_build_and_artifacts_r32_adapter(
+def test_default_model_specs_omit_r32_without_adapter(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     current_full = tmp_path / "artifacts" / "models" / "build-x" / "models"
     monkeypatch.setattr(paths, "current_full_model_dir", lambda: current_full)
     base = tmp_path / "base_snapshot"
     specs = stress_suite.default_model_specs(base_snapshot=base)
-    assert [spec["label"] for spec in specs] == ["r16-2400", "clean-base", "r32-1200"]
+    assert [spec["label"] for spec in specs] == ["r16-2400", "clean-base"]
     assert specs[0]["path"] == current_full
-    assert specs[2]["adapter"] == stress_suite.R32_ADAPTER_DEFAULT
-    assert stress_suite.R32_ADAPTER_DEFAULT == (
-        paths.runs_root() / "train" / "mita_clean_r32_run1" / "checkpoint-1200"
+    assert not hasattr(stress_suite, "R32_ADAPTER_DEFAULT")
+
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    specs = stress_suite.default_model_specs(base_snapshot=base, r32_adapter=adapter)
+    assert [spec["label"] for spec in specs] == ["r16-2400", "clean-base", "r32-1200"]
+    assert specs[2]["adapter"] == adapter.resolve()
+
+    with pytest.raises(stress_suite.StressError, match="--r32-adapter"):
+        stress_suite.default_model_specs(base_snapshot=base, r32_adapter=tmp_path / "missing")
+
+
+def test_stress_plan_reports_skipped_r32_model_and_requires_existing_adapter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs_dir = tmp_path / "runs"
+    monkeypatch.setattr(stress_suite.paths, "current_full_model_dir", lambda: tmp_path / "models")
+    base = tmp_path / "base_snapshot"
+    plan = stress_suite.build_stress_plan(runs_dir_override=runs_dir, base_snapshot=base)
+    assert [model["label"] for model in plan["models"]] == ["r16-2400", "clean-base"]
+    assert plan["skipped_models"] == ["r32-1200"]
+    assert "--r32-adapter DIR" in plan["skipped_models_note"]
+    text = stress_suite.format_stress_plan(plan)
+    assert "r32-1200 probe model skipped" in text
+    assert "--r32-adapter DIR" in text
+    assert "r32-1200:" not in text
+    assert not runs_dir.exists()
+
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    plan = stress_suite.build_stress_plan(
+        runs_dir_override=runs_dir,
+        base_snapshot=base,
+        r32_adapter=adapter,
     )
+    assert [model["label"] for model in plan["models"]] == ["r16-2400", "clean-base", "r32-1200"]
+    assert plan["skipped_models"] == []
+    assert plan["skipped_models_note"] is None
+    assert "probe model skipped" not in stress_suite.format_stress_plan(plan)
+
+    out_dir = tmp_path / "out"
+    with pytest.raises(stress_suite.StressError, match="--r32-adapter"):
+        stress_suite.build_stress_plan(
+            runs_dir_override=runs_dir,
+            out_dir=out_dir,
+            base_snapshot=base,
+            r32_adapter=tmp_path / "missing_adapter",
+        )
+    assert not out_dir.exists()
+    assert not runs_dir.exists()
 
 
 # --------------------------------------------------------------------------- #
@@ -478,6 +528,9 @@ def test_stress_cli_dry_run_writes_nothing(
     assert code == 0
     assert "Stress suite" in out
     assert "[patched_instruct_mode]" in out
+    assert "r32-1200 probe model skipped" in out
+    assert "--r32-adapter DIR" in out
+    assert "r32-1200:" not in out
     assert "DRY RUN: nothing written" in out
     assert not runs_dir.exists()
     code_audio = audit_main.main(["stress", "--runs-dir", str(runs_dir), "--with-audio"])
@@ -490,8 +543,10 @@ def test_stress_cli_dry_run_writes_nothing(
 
 def test_stress_run_yes_writes_new_run_and_artifacts(tmp_path: Path, fake_models: Path) -> None:
     runs_dir = tmp_path / "runs"
+    adapter = fake_models / "adapter"
     result = stress_suite.run_stress(
         runs_dir_override=runs_dir,
+        r32_adapter=str(adapter),
         probe_runner=_fake_probe,
         ruaccent_runner=_fake_ruaccent,
     )
@@ -533,6 +588,12 @@ def test_stress_run_yes_writes_new_run_and_artifacts(tmp_path: Path, fake_models
     assert policy["per_model"]["r16-2400"]["patched_instruct_mode"] is False
     assert "not a stock base instruct" in policy["per_model"]["clean-base"]["instruct_note"]
     assert "must not be read as stock-base behavior" in policy["note"]
+    assert "clean-base and r32-1200 probe results" in policy["note"]
+    assert settings["skipped_models"] == []
+    assert settings["skipped_models_note"] is None
+    assert meta["skipped_models"] == []
+    assert meta["summary"]["skipped_models"] == []
+    assert any("Clean-base and r32-1200 probe rows" in step for step in settings["manual_steps"])
     assert "model_weights" in settings["models"][0]
     assert settings["ruaccent"]["summary"]["total_cases"] == 36
     assert settings["probe"]["summary"]["r16-2400"]["B"]["effective_text_preserved"] == 36
@@ -540,6 +601,7 @@ def test_stress_run_yes_writes_new_run_and_artifacts(tmp_path: Path, fake_models
 
     second = stress_suite.run_stress(
         runs_dir_override=runs_dir,
+        r32_adapter=str(adapter),
         probe_runner=_fake_probe,
         ruaccent_runner=_fake_ruaccent,
     )
@@ -553,6 +615,54 @@ def test_stress_run_yes_writes_new_run_and_artifacts(tmp_path: Path, fake_models
             ruaccent_runner=_fake_ruaccent,
         )
     assert (result["run_dir"] / "run.json").read_bytes() == snapshot
+
+
+def test_stress_run_default_omits_r32_and_records_skip_note(tmp_path: Path, fake_models: Path) -> None:
+    runs_dir = tmp_path / "runs"
+    result = stress_suite.run_stress(
+        runs_dir_override=runs_dir,
+        probe_runner=_fake_probe,
+        ruaccent_runner=_fake_ruaccent,
+    )
+    assert result["status"] == "complete"
+    assert result["skipped_models"] == ["r32-1200"]
+    assert "--r32-adapter DIR" in result["skipped_models_note"]
+    suite_dir = result["suite_dir"]
+    probe_rows = [
+        json.loads(line) for line in (suite_dir / "probe.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert all(set(row["models"]) == {"r16-2400", "clean-base"} for row in probe_rows)
+    settings = json.loads((suite_dir / "settings.json").read_text(encoding="utf-8"))
+    assert [model["label"] for model in settings["models"]] == ["r16-2400", "clean-base"]
+    assert settings["skipped_models"] == ["r32-1200"]
+    assert "--r32-adapter DIR" in settings["skipped_models_note"]
+    policy = settings["probe"]["instruct_policy"]
+    assert policy["note"].startswith("clean-base probe results")
+    assert "r32-1200" not in policy["note"]
+    assert all("r32-1200" not in step for step in settings["manual_steps"])
+    assert any("Clean-base probe rows" in step for step in settings["manual_steps"])
+    meta = json.loads((result["run_dir"] / "run.json").read_text(encoding="utf-8"))
+    assert meta["skipped_models"] == ["r32-1200"]
+    assert "--r32-adapter DIR" in meta["skipped_models_note"]
+    assert meta["summary"]["skipped_models"] == ["r32-1200"]
+    assert "--r32-adapter DIR" in meta["summary"]["skipped_models_note"]
+    assert meta["summary"]["probe_models"] == ["r16-2400", "clean-base"]
+    assert meta["summary"]["patched_instruct_mode_models"] == ["clean-base"]
+
+
+def test_stress_run_rejects_missing_r32_adapter_before_writing(tmp_path: Path, fake_models: Path) -> None:
+    runs_dir = tmp_path / "runs"
+    out_dir = tmp_path / "out"
+    with pytest.raises(stress_suite.StressError, match="--r32-adapter"):
+        stress_suite.run_stress(
+            runs_dir_override=runs_dir,
+            out_dir=out_dir,
+            r32_adapter=tmp_path / "missing_adapter",
+            probe_runner=_fake_probe,
+            ruaccent_runner=_fake_ruaccent,
+        )
+    assert not out_dir.exists()
+    assert not runs_dir.exists()
 
 
 def test_stress_attach_existing_run_and_no_overwrite(tmp_path: Path, fake_models: Path) -> None:

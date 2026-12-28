@@ -25,7 +25,7 @@ scripts\          bash-обёртки и setup.sh: _common.sh, setup.sh, rebuild
                   cmake_omivoice_lora.bash, cmake_omivoice_lora_cuda.bash
 tests\            тесты
 configs\          конфиги тренировки, данных и аудита
-docs\             adr\ (решения), hf\ (карточка HF-репозитория), distil\, аудит и оценка
+docs\             adr\ (решения), hf\ (карточка HF-репозитория), build\ (README бинарников), distil\, аудит и оценка
 eval\             замороженные данные оценки: phrases.jsonl, sim_refs.json, frozen.json, baseline.json, report.md
 requirements\     pins окружений (eval_v2.txt, ruaccent.txt)
 artifacts\        игнорируемые локальные данные, модели, прогоны, кэш, scratch и логи
@@ -97,7 +97,7 @@ bash scripts/train.sh --clean
 bash scripts/train.sh --clean --yes
 ```
 
-Режимы: `--smoke`, `--full`, `--v3`, `--clean`, `--clean-r32`; переопределения — `--resume CKPT`, `--force`, `--config PATH`, `--data-config PATH`. Из train-конфигов в `configs/` сейчас лежат только `train_config_mita_clean*.json` и v2-конфиги эксперимента; файлы `train_config_smoke.json`, `train_config_mita.json`, `train_config_mita_v3.json` и `data_config*.json` отсутствуют, поэтому preflight всех режимов завершается ошибкой до восстановления конфигов (отложенный пункт в ADR-0003).
+Режимы: `--smoke` (`train_config_smoke.json`, `data_config.json`, 60 шагов), `--full` (`train_config_mita.json`, `data_config.json`, 1200 шагов), `--v3` (`train_config_mita_v3.json`, `data_config_v3.json`, 1200 шагов, legacy), `--clean` (`train_config_mita_clean.json`, `data_config_v3.json`, 4800 шагов, r16/alpha32) и `--clean-r32` (`train_config_mita_clean_r32.json`, `data_config_v3.json`, 2400 шагов, r32/alpha64); переопределения — `--resume CKPT`, `--force`, `--config PATH`, `--data-config PATH`. Все конфиги в `configs/` восстановлены, `data_config.json` и `data_config_v3.json` указывают на `artifacts/derived/omni/shards/{train,dev}/data.lst`, dry-run preflight проходит для всех режимов. `--v3` — устаревший режим: его `init_from_checkpoint` по-прежнему указывает на удалённый `models_warmstart`, поэтому проверка конфига проходит, но warm-start обучение после сокращения хранения недоступно.
 
 `mita.train.merge_lora` и `mita.train.soup_lora` — низкоуровневые инструменты для отдельных операций с адаптерами; `merge_lora` по умолчанию dry-run (`--yes` выполняет), `soup_lora` пишет адаптер сразу. `soup_lora` оставлен для экспериментов с усреднением; финальная модель собрана слиянием `checkpoint-2400` напрямую, без soup.
 
@@ -122,7 +122,7 @@ bash scripts/rebuild_models.sh --soup artifacts/runs/train/<run-id>/soups/<soup>
 .venv\Scripts\python.exe -m mita.build.build_omnivoice_cpp --cuda --package artifacts/models/<new-build-id>/build/<platform>-<arch>/cuda
 ```
 
-Упаковка пишет бинарники, `VERSION.txt` и `SHA256SUMS.txt`. **`build/README.md` упаковкой не создаётся**: его нужно положить вручную в `<build-dir>/build/README.md` рядом с отдельно упакованными бинарниками (скопируйте/обновите актуальный README бинарников; `finalize` и публикация требуют непустой файл). Карточка модели `<build-dir>/README.md` обрабатывается `rebuild_models` автоматически.
+Упаковка пишет бинарники, `VERSION.txt` и `SHA256SUMS.txt`. **`build/README.md` упаковкой не создаётся**: его канонический отслеживаемый источник — [docs/build/README.md](docs/build/README.md) (побайтовая копия `build/README.md` текущей продвинутой сборки, sha256 `c735a737a053933293eefd2422cc21e7db042c706d49061ae87244e6b2452db9`). Для новой сборки скопируйте `docs/build/README.md` → `artifacts/models/<build-id>/build/README.md` перед `finalize` и публикацией (ручной шаг; `finalize` и публикация требуют непустой файл). Карточка модели `<build-dir>/README.md` — отслеживаемый `docs/hf/README.md`; `rebuild_models` копирует её автоматически.
 
 **3. Финализация манифеста** (dry-run по умолчанию; `--yes` пишет `build.json`):
 
