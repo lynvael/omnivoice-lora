@@ -39,6 +39,12 @@ SV_WEIGHTS = "speaker_similarity/wavlm_large_finetune.pth"
 SSL_DIR = "speaker_similarity/wavlm_large"
 N_REFS = 60
 REF_SEED = 42
+SIM_MODEL_ID = f"ECAPA_TDNN_WAVLM:{Path(SV_WEIGHTS).stem}"
+SIM_ALGO_VERSION = "sim-ecapa-wavlm-v1"
+
+
+def sim_metadata() -> dict[str, str]:
+    return {"sim_model_id": SIM_MODEL_ID, "sim_algo_version": SIM_ALGO_VERSION}
 
 
 class SimUnavailableError(RuntimeError):
@@ -284,6 +290,7 @@ def compute(
             "refs_sha256": refs_sha256(refs),
             "sim_refs_sha256": sim_refs_sha256(refs_path_p),
         },
+        **sim_metadata(),
         "sim_primary": "max_over_refs",
         "sim_centroid_mean": round(float(c_arr.mean()), 6),
         "sim_centroid_std": round(float(c_arr.std(ddof=1)), 6),

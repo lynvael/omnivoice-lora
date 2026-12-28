@@ -284,9 +284,17 @@ root. Old root `data/`, `runs/`, `models/`, `models_compact_pruned/`, `models_gg
   `mita_clean_run1/checkpoint-2400` is unavailable (deleted under retention); adapter hashes and
   config remain recorded metadata. The base snapshot was not re-hashed. Historical metadata
   containing legacy repo-root paths is preserved verbatim; the public payload was not rewritten.
-- **Evaluation identity linkage remains outstanding:** the planned normalized evaluation record
-  linking results to build identity is not implemented. Eval tools keep their own JSON metadata
-  under `artifacts/runs/eval/`, and there is no automated release evidence gate.
+- **Evaluation identity linkage (implemented 2026-12-28):** `run_eval` and `eval_gguf` result
+  JSON carry an optional `evaluation_identity` block (`schema_version: 1`; kinds `build`,
+  `checkpoint`, `standalone`) linking the result to a build manifest, a LoRA checkpoint, or
+  standalone weight fingerprints. `mita.eval.extended measure` validates the block from the
+  input result against its embedded `generation` and copies it into `run.json` (legacy results
+  without it remain valid and omit it); `compare` reports `identity_linkage` per variant across
+  seeds (`ok|partial|unavailable|drift`), fails with exit 2 on conflicts, and reports a
+  manifest-only change as `build_manifest_changed` drift without affecting strictness. Release
+  evidence remains optional and free-form under manual promotion: there is no automated release
+  gate or evidence validator; an optional documentation-only reference convention (repo-relative
+  eval record path, record SHA-256, `build_id`) is in `docs/eval-extended.md`.
 
 ### Retention (actual result)
 
@@ -316,6 +324,15 @@ root. Old root `data/`, `runs/`, `models/`, `models_compact_pruned/`, `models_gg
 - **Historical eval references:** `artifacts/runs/eval/server_reference/` is the read-only
   historical CPU reference from work-ai; `v1_2400`/`v1_2400_report` and other pre-migration run
   artifacts keep old paths/CPU context. Current eval code requires CUDA.
+- **Historical `--refs` drift:** the 2026-12-24 result JSONs under
+  `artifacts/runs/train/mita_clean_run1/eval20_step64/` recorded
+  `sim.refs.sim_refs_sha256` from the pre-`dd68c3f` `eval/sim_refs.json` (`data/finetune/...`);
+  commit `dd68c3f` rewrote 61 paths to `data/raw/...` and changed the frozen file hash
+  (`f1e57e98...e0d928` recorded vs `c3b20585...e3d138` on disk; `refs_sha256` also differs,
+  `1c01016a...` vs `8d09f99d...`). Frozen `eval/` is unchanged versus HEAD and the historical
+  result JSONs were not rewritten. `measure --refs eval/sim_refs.json` on those results exits 2
+  with `refs file sha256 mismatch`; the real run was done without `--refs`, and `compare` stays
+  strict via the recorded `sim_refs_recorded` signature. See `docs/eval-extended.md`.
 - **Old ADRs:** `docs/adr/0001-model-compression.md` and `0002-single-voice-gguf-compression.md`
   keep their old path names as historical records.
 
@@ -370,13 +387,21 @@ subcommands dry-run default, `--yes` to write), plus standalone `publish_hf.sh` 
   `skipped_models: ["r32-1200"]` / `skipped_models_note` in the plan, `settings.json`, and
   `run.json` metadata/summary. With a valid directory `r32-1200` is included. See
   `docs/audit.md`.
+- **Real GPU eval verified (2026-12-28):** on RTX 3060 Ti in `artifacts/cache/eval_v2/.venv`
+  (torch/torchaudio `2.8.0+cu128`), `measure --write` produced
+  `artifacts/runs/eval/gpu_1200_step64/` and `gpu_2400_step64/` from `eval20_step64` (20 phrases,
+  seed 1234; dev profiles `ok`, game 28/28, teacher 119/119; only errors are 20×
+  `not_applicable:speaker:drift_short_duration` per run), and `compare --write` produced
+  `artifacts/runs/eval/gpu_1200_vs_2400/` with baseline `lora-1200`,
+  `comparability.status: "ok"`, `strict: true`, `not_strict_reasons: []`, `n_pairs: 20`,
+  `comparability.seeds: [1234]`. These artifacts were produced on historical result JSONs without
+  `evaluation_identity`; their `run.json`/`comparison.json` carry no identity blocks. Details
+  in `docs/eval-extended.md`.
 
 ### Deferred / outstanding
 
-- **Evaluation identity linkage:** normalized evaluation records linked to build identity and
-  any release evidence gate (ADR migration step 4) are not implemented.
 - **Test environment split:** the project test suite (`.venv`) baseline is
-  `932 passed, 4 skipped, 3 failed`; the only failures are 3
+  `991 passed, 4 skipped, 3 failed` (`100 subtests passed`); the only failures are 3
   `tests/test_eval_extended_audio.py` tests that require torch/NISQA and pass in the GPU eval
   env with `EXTENDED_AUDIO_*` variables. The launch-train test no longer fails. Keep project
   and GPU test runs separate.

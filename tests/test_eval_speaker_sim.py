@@ -19,6 +19,16 @@ def _expected_refs_sha(audio_path: str, audio_bytes: bytes) -> str:
     ).hexdigest()
 
 
+def test_sim_algorithm_metadata_is_explicit() -> None:
+    assert speaker_sim.SIM_ALGO_VERSION
+    assert "ECAPA_TDNN_WAVLM" in speaker_sim.SIM_MODEL_ID
+    assert "wavlm_large_finetune" in speaker_sim.SIM_MODEL_ID
+    assert speaker_sim.sim_metadata() == {
+        "sim_model_id": speaker_sim.SIM_MODEL_ID,
+        "sim_algo_version": speaker_sim.SIM_ALGO_VERSION,
+    }
+
+
 def test_refs_sha256_resolves_legacy_absolute_paths_without_changing_hash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

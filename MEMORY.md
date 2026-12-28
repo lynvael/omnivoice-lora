@@ -34,6 +34,9 @@
 - Rebuild tooling regenerates all artifacts from a checkpoint or soup, resolves the base locally only (no network/remote), is dry-run by default, and backs up/rolls back on failure.
 - Each build directory keeps a private manifest whose publish status starts incomplete and becomes complete only after layout and binary package checks; provenance confidence (verified/partial/unknown) is tracked separately.
 - Promoted builds (named by any release record) are never modified in place: rebuilds and standalone model tools refuse overlapping targets and require a new build id.
+- A build's binary README has a tracked canonical source; packaging does not generate it, so it is still copied manually into a new build before finalization.
+- Training and data configs are restored and all launch modes pass dry-run preflight; derived shard lists point under artifacts. Legacy v3 warm-start checkpoint path stays absent (warm-starts are deleted).
+- Stress suite skips its r32 probe model by default; an explicit existing adapter dir adds it, and a missing explicit path fails fast.
 - GGUF binaries accept only pre-encoded RVQ references; a raw WAV reference fails with the decode-only tokenizer.
 - OpenAI-compatible TTS server runs bf16 on the full model, has no auth (local only), serializes generation with a lock; setting duration disables chunking and adds ~0.2 s of padding.
 - Legacy one-shot `run_mita` entrypoint is broken (points at deleted compact models); use the bf16 runtime.
@@ -43,6 +46,11 @@
 - All 18 checkpoints scored WER 0.00%. Best sim: r32-1200 (sim_best 0.679, centroid 0.733); best r16: r16-2400 (sim_best 0.675, centroid 0.730).
 - Old release eval of the replaced r32-2400 pool is stale and invalid for current artifacts.
 - Fixed glitch-reproduction baseline: r16-2400, BF16, instruct `mita`, ru, num_step=64, guidance_scale=2.0, t_shift=0.1, seed=1234. Clone reference still pending owner decision.
+- Real GPU eval V2 pipeline verified end-to-end on RTX 3060 Ti in the isolated eval env: measure with F0/speaker/NISQA/profiles/embeddings and strict compare.
+- Final eval results carry optional `evaluation_identity` (build/checkpoint/standalone); build identity is path-derived from the build root and verified against the build manifest, inventoried incomplete builds allowed.
+- Extended measure copies validated identity; extended compare reports `identity_linkage` separately (conflicts fail, manifest-only changes are drift, missing identity never affects strictness).
+- Release evidence remains a documentation-only optional convention under manual promotion; no automated release gate or evidence validator.
+- Frozen eval refs file hash drifted from pre-path-rewrite historical result JSONs; old results fail `--refs` verification, while compare stays strict via recorded refs signature. Never rewrite the frozen file or old results.
 
 ## Data quality audit V1.0
 - Audit tool is dry-run by default, writes only new run directories; canonical data and eval stay read-only.
@@ -55,3 +63,4 @@
 - Writing tools (audit, rebuild, dataset views) are dry-run by default and require explicit confirmation to write.
 - Dataset views tool validates the canonical manifest and writes only the derived view files.
 - Verification: pytest from the project venv plus ruff.
+- Project test baseline has 3 known failures in extended-audio tests that need torch/NISQA (they pass in the GPU eval env); never claim the project suite is fully green.

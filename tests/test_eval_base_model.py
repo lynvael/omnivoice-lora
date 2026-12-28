@@ -57,7 +57,9 @@ _install_omnivoice_stubs()
 
 from mita import paths  # noqa: E402
 from mita.eval import eval_ladder as eld  # noqa: E402
+from mita.eval import identity as eid  # noqa: E402
 from mita.eval import run_eval as reval  # noqa: E402
+from mita.model import build_manifest as bm  # noqa: E402
 from mita.runtime import generate as gen  # noqa: E402
 from mita.runtime import runtime as rt  # noqa: E402
 
@@ -628,3 +630,292 @@ def test_eval_ladder_main_resolves_relative_base_model(tmp_path: Path, monkeypat
     assert captured["base_model"] == str(base.resolve())
     assert captured["reuse"] is True
     assert f"--base-model {base.resolve()}" in wrote[0][1][0]
+
+
+# ---- run_eval evaluation_identity + records ----
+
+
+TEST_BUILD_ID = "20261226T000208Z-eval-test"
+
+
+def _make_eval_build(root: Path, build_id: str = TEST_BUILD_ID) -> tuple[Path, dict[str, Any]]:
+    build_dir = root / build_id
+    files: dict[str, dict[str, Any]] = {}
+
+    def add(rel: str, data: bytes) -> None:
+        path = build_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        files[rel] = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+
+    add("models/model.safetensors", b"MODEL-WEIGHTS:" + build_id.encode())
+    add("models_compact_pruned/model.safetensors", b"PRUNED-WEIGHTS:" + build_id.encode())
+    add(f"models_gguf/{bm.GGUF_BASE_F16}", b"GGUF-F16:" + build_id.encode())
+    add(f"models_gguf/{bm.GGUF_BASE_Q8}", b"GGUF-Q8:" + build_id.encode())
+    add(f"models_gguf/{bm.GGUF_TOKENIZER}", b"GGUF-TOK:" + build_id.encode())
+    doc = {
+        "schema_version": bm.SCHEMA_VERSION,
+        "build_id": build_id,
+        "status": bm.STATUS_COMPLETE,
+        "created_at": "2026-12-26T00:00:00+00:00",
+        "inventoried_at": "2026-12-26T00:00:00+00:00",
+        "provenance": {
+            "status": "verified",
+            "origin": bm.ORIGIN_REBUILD,
+            "source": {"kind": "checkpoint", "id": "checkpoint-x", "available": True, "sha256": "a" * 64},
+            "base": {"spec": "k2-fsa/OmniVoice"},
+            "transformations": {"pipeline": []},
+            "tool_revisions": {},
+            "limitations": [],
+        },
+        "files": files,
+    }
+    assert bm.validate_manifest_doc(doc, build_dir, require_complete=False) == []
+    bm.write_manifest_atomic(build_dir, doc)
+    return build_dir, files
+
+
+def _eval_meta(work: Path, *, model: Any, **extra: Any) -> tuple[Path, dict[str, Any]]:
+    phrases = work / "phrases.jsonl"
+    phrases.parent.mkdir(parents=True, exist_ok=True)
+    phrases.write_text(json.dumps({"id": "p01", "text": "Привет"}) + "\n", encoding="utf-8")
+    meta: dict[str, Any] = {
+        "phrases": str(phrases),
+        "phrases_sha256": hashlib.sha256(phrases.read_bytes()).hexdigest(),
+        "instruct": "mita",
+        "lora_adapter": None,
+        "model": model,
+        "seed": 1234,
+        "params": {"num_step": 32, "guidance_scale": 2.0, "t_shift": 0.1},
+        "n_phrases": 1,
+        "per_phrase": [
+            {
+                "id": "p01",
+                "seed": 1234000,
+                "wav_sha256": "0" * 64,
+                "wav_bytes": 1,
+                "flags": [],
+            }
+        ],
+    }
+    meta.update(extra)
+    return phrases, meta
+
+
+def _run_eval_via_main(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    meta: dict[str, Any],
+    phrases: Path,
+    *,
+    reuse: bool = False,
+    skip_stages: bool = True,
+) -> tuple[dict[str, Any], Path]:
+    audio_root = work / "audio"
+    results_dir = work / "results"
+    monkeypatch.setattr(reval, "stage_reuse", lambda args, audio_dir, res_dir: meta)
+    monkeypatch.setattr(reval, "stage_render", lambda args, audio_dir: (meta, 0.0))
+    argv = [
+        "run_eval.py",
+        "--variant",
+        "v",
+        "--instruct",
+        meta.get("instruct", "mita"),
+        "--phrases",
+        str(phrases),
+        "--audio-root",
+        str(audio_root),
+        "--results-dir",
+        str(results_dir),
+    ]
+    if reuse:
+        argv.append("--reuse-audio")
+    if skip_stages:
+        argv += ["--skip-wer", "--skip-sim"]
+    monkeypatch.setattr(sys, "argv", argv)
+    reval.main()
+    return json.loads((results_dir / "v.json").read_text(encoding="utf-8")), results_dir
+
+
+def test_run_eval_result_includes_verified_build_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    monkeypatch.setattr(paths, "REPO_ROOT", repo)
+    build_dir, files = _make_eval_build(paths.builds_root())
+    weights = files["models/model.safetensors"]
+    phrases, meta = _eval_meta(
+        tmp_path / "work",
+        model=str(build_dir / "models"),
+        model_sha256=weights["sha256"],
+        model_bytes=weights["bytes"],
+    )
+    result, results_dir = _run_eval_via_main(tmp_path / "work", monkeypatch, meta, phrases)
+    identity = result["evaluation_identity"]
+    assert identity == {
+        "schema_version": eid.SCHEMA_VERSION,
+        "kind": eid.KIND_BUILD,
+        "build_id": TEST_BUILD_ID,
+        "build_manifest_sha256": hashlib.sha256(
+            (build_dir / bm.MANIFEST_FILENAME).read_bytes()
+        ).hexdigest(),
+        "build_status": bm.STATUS_COMPLETE,
+        "payload": {"model": "models/model.safetensors"},
+    }
+    assert eid.validate_identity_against_generation(
+        identity, result["generation"], builds_root=paths.builds_root()
+    ) == []
+    assert result["records"] == {"result": "v.json", "index": "index.json"}
+    assert (results_dir / result["records"]["result"]).is_file()
+    assert (results_dir / result["records"]["index"]).is_file()
+    assert result["generation"] == meta
+
+
+def test_run_eval_identity_failure_writes_no_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    monkeypatch.setattr(paths, "REPO_ROOT", repo)
+    build_dir, files = _make_eval_build(paths.builds_root())
+    weights = files["models/model.safetensors"]
+    phrases, meta = _eval_meta(
+        tmp_path / "work",
+        model=str(build_dir / "models"),
+        model_sha256="b" * 64,
+        model_bytes=weights["bytes"],
+    )
+    work = tmp_path / "work"
+    with pytest.raises(SystemExit) as exc:
+        _run_eval_via_main(work, monkeypatch, meta, phrases)
+    assert "evaluation identity failed" in str(exc.value)
+    assert "sha256 differs from manifest" in str(exc.value)
+    assert not (work / "results" / "v.json").exists()
+    assert not (work / "results" / "index.json").exists()
+
+
+def test_run_eval_result_checkpoint_identity_and_stage_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = tmp_path / "work"
+    adapter = tmp_path / "checkpoint-100"
+    adapter.mkdir()
+    adapter_sha = "a" * 64
+    phrases, meta = _eval_meta(
+        work,
+        model=reval.MODEL_NAME,
+        lora_adapter=str(adapter),
+        adapter_sha256=adapter_sha,
+        adapter_path_resolved=str(adapter.resolve()),
+        adapter_bytes=123,
+    )
+    audio_root = work / "audio"
+    results_dir = work / "results"
+    monkeypatch.setattr(reval, "stage_render", lambda args, audio_dir: (meta, 0.0))
+    def fake_wer(args, audio_dir, res_dir, variant):
+        (res_dir / f"{variant}.wer.json").write_text("{}", encoding="utf-8")
+        return {"wer_pct": 0.0, "per_phrase": [{"id": "p01", "wer_pct": 0.0}]}, 0.0
+
+    monkeypatch.setattr(reval, "stage_wer", fake_wer)
+    monkeypatch.setattr(
+        reval,
+        "stage_sim",
+        lambda args, audio_dir, variant: (
+            {"sim_best_mean": 0.5, "per_phrase": [{"id": "p01", "sim_best": 0.5, "sim_centroid": 0.4}]},
+            0.0,
+        ),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_eval.py",
+            "--variant",
+            "v",
+            "--instruct",
+            "mita",
+            "--phrases",
+            str(phrases),
+            "--audio-root",
+            str(audio_root),
+            "--results-dir",
+            str(results_dir),
+        ],
+    )
+    reval.main()
+    result = json.loads((results_dir / "v.json").read_text(encoding="utf-8"))
+    assert result["evaluation_identity"] == {
+        "schema_version": eid.SCHEMA_VERSION,
+        "kind": eid.KIND_CHECKPOINT,
+        "adapter": {
+            "path_resolved": str(adapter.resolve()),
+            "sha256": adapter_sha,
+            "bytes": 123,
+        },
+    }
+    assert "build_id" not in result["evaluation_identity"]
+    assert result["records"] == {
+        "result": "v.json",
+        "wer": "v.wer.json",
+        "sim": "v.json",
+        "index": "index.json",
+    }
+    for locator in result["records"].values():
+        assert not Path(locator).is_absolute()
+        assert (results_dir / locator).is_file()
+
+
+@pytest.mark.parametrize("case", ["standalone", "none"])
+def test_run_eval_result_standalone_and_none_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    work = tmp_path / case
+    if case == "standalone":
+        model_dir = tmp_path / "external_model"
+        model_dir.mkdir()
+        phrases, meta = _eval_meta(
+            work,
+            model=str(model_dir.resolve()),
+            model_sha256="c" * 64,
+            model_bytes=42,
+        )
+    else:
+        phrases, meta = _eval_meta(work, model=reval.MODEL_NAME)
+    result, _ = _run_eval_via_main(work, monkeypatch, meta, phrases)
+    if case == "standalone":
+        identity = result["evaluation_identity"]
+        assert identity["kind"] == eid.KIND_STANDALONE
+        assert "build_id" not in identity
+        assert identity["payload"]["model"] == {
+            "path": str((tmp_path / "external_model").resolve()),
+            "sha256": "c" * 64,
+            "bytes": 42,
+        }
+    else:
+        assert "evaluation_identity" not in result
+    assert result["records"] == {"result": "v.json", "index": "index.json"}
+
+
+def test_run_eval_reuse_legacy_meta_omits_unverifiable_build_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    monkeypatch.setattr(paths, "REPO_ROOT", repo)
+    build_dir, _ = _make_eval_build(paths.builds_root())
+    phrases, meta = _eval_meta(tmp_path / "work", model=str(build_dir / "models"))
+    assert "model_sha256" not in meta and "model_bytes" not in meta
+    result, _ = _run_eval_via_main(tmp_path / "work", monkeypatch, meta, phrases, reuse=True)
+    assert result["reused_audio"] is True
+    assert "evaluation_identity" not in result
+
+
+def test_run_eval_fresh_meta_missing_build_fingerprint_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    monkeypatch.setattr(paths, "REPO_ROOT", repo)
+    build_dir, _ = _make_eval_build(paths.builds_root())
+    phrases, meta = _eval_meta(tmp_path / "work", model=str(build_dir / "models"))
+    work = tmp_path / "work"
+    with pytest.raises(SystemExit, match="evaluation identity failed"):
+        _run_eval_via_main(work, monkeypatch, meta, phrases)
+    assert not (work / "results" / "v.json").exists()

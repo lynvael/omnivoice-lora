@@ -25,6 +25,7 @@ if __package__ in (None, ""):
 
 from mita import paths  # noqa: E402
 from mita.eval import eval_guard  # noqa: E402
+from mita.eval import identity as eval_identity
 
 ROOT = paths.repo_root()
 sys.path.insert(0, str(ROOT))
@@ -514,6 +515,14 @@ def main() -> None:
                 encoding="utf-8", newline="\n")
             render_s = gen_meta["wall_s_total"]
 
+    try:
+        evaluation_identity = eval_identity.resolve_evaluation_identity(
+            gen_meta,
+            allow_missing_fingerprints=bool(args.skip_render or args.adopt_wavs),
+        )
+    except eval_identity.IdentityError as exc:
+        die(f"evaluation identity failed: {exc} — no results written")
+
     if args.skip_wer:
         wer, wer_s = None, 0.0
         print("[skip] WER")
@@ -545,6 +554,16 @@ def main() -> None:
         merged["wer_verdict"] = wer_verdict(wer)
     if sim is not None:
         merged["sim"] = sim
+    if evaluation_identity is not None:
+        merged["evaluation_identity"] = evaluation_identity
+    records = {"result": out_path.name, "index": "gguf_index.json"}
+    if wer is not None:
+        records["wer"] = f"{variant}.wer.json"
+    if sim is not None:
+        records["sim"] = out_path.name
+    if not (args.skip_render or args.adopt_wavs):
+        records["render_log"] = f"logs/{variant}.render.log"
+    merged["records"] = records
     if out_path.exists() and not args.force:
         die(f"{out_path} exists (pass --force to overwrite)")
     out_path.write_text(json.dumps(merged, ensure_ascii=False, indent=2) + "\n",

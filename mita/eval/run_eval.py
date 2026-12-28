@@ -24,6 +24,7 @@ if __package__ in (None, ""):
 
 from mita import paths  # noqa: E402
 from mita.eval import eval_guard  # noqa: E402
+from mita.eval import identity as eval_identity
 from mita.runtime.model_args import (  # noqa: E402
     MODEL_NAME,
     ModelSelectionParser,
@@ -535,6 +536,14 @@ def main() -> None:
     else:
         gen_meta, render_s = stage_render(args, audio_dir)
 
+    try:
+        evaluation_identity = eval_identity.resolve_evaluation_identity(
+            gen_meta,
+            allow_missing_fingerprints=bool(args.reuse_audio),
+        )
+    except eval_identity.IdentityError as exc:
+        sys.exit(f"evaluation identity failed: {exc} — no results written, index untouched")
+
     if args.skip_wer:
         wer, wer_s = None, 0.0
         print("[skip] WER")
@@ -573,6 +582,14 @@ def main() -> None:
         paired = paired_bootstrap(sim, results_dir, variant)
         if paired is not None:
             merged["paired_vs_base_mita_tag"] = paired
+    if evaluation_identity is not None:
+        merged["evaluation_identity"] = evaluation_identity
+    records = {"result": f"{variant}.json", "index": "index.json"}
+    if wer is not None:
+        records["wer"] = f"{variant}.wer.json"
+    if sim is not None:
+        records["sim"] = f"{variant}.json"
+    merged["records"] = records
     merged["wall_s"] = {
         "render": round(render_s, 2),
         "wer": round(wer_s, 2),

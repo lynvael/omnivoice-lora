@@ -41,6 +41,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from mita import paths  # noqa: E402
+from mita.eval import identity as eval_identity  # noqa: E402
 
 SCHEMA_VERSION = 1
 MEASURE_KIND = "eval_extended_measure"
@@ -601,6 +602,33 @@ def _validate_flag_timestamps(flags: list[dict], duration_s: float | None) -> li
 # measure input validation
 
 
+def _validate_result_identity(result: dict[str, Any], result_path: Path) -> dict[str, Any] | None:
+    if "evaluation_identity" not in result:
+        return None
+    identity = result["evaluation_identity"]
+    problems = eval_identity.validate_identity_block(identity)
+    if problems:
+        raise ExtendedError(
+            f"result JSON evaluation_identity is invalid ({result_path}): " + "; ".join(problems)
+        )
+    generation = result.get("generation")
+    if not isinstance(generation, dict):
+        raise ExtendedError(
+            f"result JSON evaluation_identity cannot be verified ({result_path}): "
+            "result.generation must be an object"
+        )
+    try:
+        generation_problems = eval_identity.validate_identity_against_generation(identity, generation)
+    except eval_identity.IdentityError as exc:
+        generation_problems = [str(exc)]
+    if generation_problems:
+        raise ExtendedError(
+            f"result JSON evaluation_identity contradicts result.generation ({result_path}): "
+            + "; ".join(generation_problems)
+        )
+    return identity
+
+
 def _validate_measure_inputs(args: argparse.Namespace) -> dict[str, Any]:
     audio_dir = Path(args.audio_dir)
     if not audio_dir.is_dir():
@@ -609,6 +637,7 @@ def _validate_measure_inputs(args: argparse.Namespace) -> dict[str, Any]:
     result = _read_json(result_path, "result JSON")
     if not isinstance(result, dict):
         raise ExtendedError(f"result JSON must be an object: {result_path}")
+    evaluation_identity = _validate_result_identity(result, result_path)
     meta_path = audio_dir / "generation_meta.json"
     meta = _read_json(meta_path, "generation_meta.json")
     if not isinstance(meta, dict):
@@ -832,6 +861,7 @@ def _validate_measure_inputs(args: argparse.Namespace) -> dict[str, Any]:
         "result_path": result_path,
         "result_sha": _sha256_file(result_path),
         "result": result,
+        "evaluation_identity": evaluation_identity,
         "meta": meta,
         "meta_path": meta_path,
         "phrases_path": phrases_path,
@@ -1616,6 +1646,8 @@ def run_measure(args: argparse.Namespace) -> int:
             "missing values are null (N/A), never 0",
         ],
     }
+    if inputs["evaluation_identity"] is not None:
+        run_doc["evaluation_identity"] = inputs["evaluation_identity"]
     files: dict[str, bytes] = {
         "run.json": _json_dumps(run_doc).encode("utf-8"),
         "measurements.jsonl": _jsonl_dumps(rows).encode("utf-8"),
@@ -1847,6 +1879,8 @@ def _load_compare_run(run_dir_arg: str) -> dict[str, Any]:
     return {
         "dir": str(run_dir),
         "run_json": run_json,
+        "evaluation_identity": run_json.get("evaluation_identity"),
+        "evaluation_generation": run_json.get("generation"),
         "variant": variant,
         "seed": seed_base,
         "phrases": list(ids),
@@ -1949,6 +1983,75 @@ def _model_identity_issues(run: dict[str, Any]) -> list[dict[str, str]]:
     return issues
 
 
+def _check_identity_linkage(variants: dict[str, dict[int, dict[str, Any]]]) -> dict[str, Any]:
+    linkage_by_variant: dict[str, Any] = {}
+    for variant in sorted(variants):
+        seed_map = variants[variant]
+        records: list[dict[str, Any]] = []
+        run_entries: list[dict[str, Any]] = []
+        for seed in sorted(seed_map):
+            run = seed_map[seed]
+            identity = run.get("evaluation_identity")
+            records.append(
+                {
+                    "identity": identity,
+                    "generation": run.get("evaluation_generation"),
+                    "variant": variant,
+                    "seed": seed,
+                    "dir": run["dir"],
+                }
+            )
+            run_entries.append(
+                {
+                    "seed": seed,
+                    "dir": run["dir"],
+                    "evaluation_identity": identity,
+                }
+            )
+        try:
+            result = eval_identity.check_identity_consistency(records)
+        except eval_identity.IdentityError as exc:
+            raise ExtendedError(
+                f"evaluation identity linkage check failed for variant {variant!r}: {exc}"
+            ) from exc
+        if result["conflicts"]:
+            details = "; ".join(f"[{issue['code']}] {issue['detail']}" for issue in result["conflicts"])
+            raise ExtendedError(
+                f"evaluation identity conflict within variant {variant!r} across seeds: {details}"
+            )
+        linkage_by_variant[variant] = {
+            "status": result["status"],
+            "available": result["available"],
+            "complete": result["complete"],
+            "consistent": result["consistent"],
+            "weights_consistent": result["weights_consistent"],
+            "conflicts": result["conflicts"],
+            "linkage_drift": result["linkage_drift"],
+            "missing": result["missing"],
+            "n_runs": result["n_runs"],
+            "runs": run_entries,
+        }
+    statuses = [info["status"] for info in linkage_by_variant.values()]
+    if any(status == "drift" for status in statuses):
+        overall = "drift"
+    elif statuses and all(status == "unavailable" for status in statuses):
+        overall = "unavailable"
+    elif statuses and all(status == "ok" for status in statuses):
+        overall = "ok"
+    elif not statuses:
+        overall = "unavailable"
+    else:
+        overall = "partial"
+    return {
+        "status": overall,
+        "available": any(info["available"] for info in linkage_by_variant.values()),
+        "complete": bool(linkage_by_variant) and all(info["complete"] for info in linkage_by_variant.values()),
+        "consistent": all(info["consistent"] for info in linkage_by_variant.values()),
+        "weights_consistent": all(info["weights_consistent"] for info in linkage_by_variant.values()),
+        "variants": linkage_by_variant,
+    }
+
+
 def _check_comparability(runs: list[dict[str, Any]], baseline: str) -> dict[str, Any]:
     variants: dict[str, dict[int, dict[str, Any]]] = {}
     for run in runs:
@@ -1959,6 +2062,7 @@ def _check_comparability(runs: list[dict[str, Any]], baseline: str) -> dict[str,
         variants.setdefault(variant, {})[seed] = run
     if baseline not in variants:
         raise ExtendedError(f"baseline variant {baseline!r} not found in runs ({sorted(variants)})")
+    identity_linkage = _check_identity_linkage(variants)
     ref_run = runs[0]
     for run in runs:
         if run["phrases_sha256"] != ref_run["phrases_sha256"]:
@@ -2116,6 +2220,7 @@ def _check_comparability(runs: list[dict[str, Any]], baseline: str) -> dict[str,
         "strict": not not_strict_reasons,
         "not_strict_reasons": not_strict_reasons,
         "checks": checks,
+        "identity_linkage": identity_linkage,
     }
 
 
@@ -2824,6 +2929,64 @@ def _render_report(doc: dict[str, Any]) -> str:
             f"{_md_escape(ident.get('base_model'))} | {_md_escape(ident.get('base_model_sha256'))} |"
         )
     lines.append("")
+    lines.append("## Evaluation identity linkage")
+    lines.append("")
+    linkage = doc.get("identity_linkage") or {}
+    lines.append(
+        "- Identity linkage is checked within each variant across seeds; different variants are "
+        "not required to share build/checkpoint identity."
+    )
+    lines.append(f"- Overall linkage status: `{linkage.get('status', 'unavailable')}`")
+    lines.append("")
+    lines.append("| variant | status | n runs | available | complete | consistent | weights consistent |")
+    lines.append("|---|---|---|---|---|---|---|")
+    for variant, info in (linkage.get("variants") or {}).items():
+        lines.append(
+            f"| {_md_escape(variant)} | {info.get('status')} | {_fmt_count(info.get('n_runs'))} | "
+            f"{info.get('available')} | {info.get('complete')} | {info.get('consistent')} | "
+            f"{info.get('weights_consistent')} |"
+        )
+    lines.append("")
+    for variant, info in (linkage.get("variants") or {}).items():
+        for run in info.get("runs", []):
+            ident = run.get("evaluation_identity")
+            seed = run.get("seed")
+            if ident is None:
+                lines.append(
+                    f"- Variant `{_md_escape(variant)}` seed {seed}: evaluation identity unavailable "
+                    "(legacy or missing)"
+                )
+            elif ident.get("kind") == "build":
+                lines.append(
+                    f"- Variant `{_md_escape(variant)}` seed {seed}: build `{ident.get('build_id')}` "
+                    f"manifest `{ident.get('build_manifest_sha256')}` status `{ident.get('build_status')}` "
+                    f"payload `{json.dumps(ident.get('payload'), ensure_ascii=False, sort_keys=True)}`"
+                )
+            elif ident.get("kind") == "checkpoint":
+                adapter = ident.get("adapter") or {}
+                lines.append(
+                    f"- Variant `{_md_escape(variant)}` seed {seed}: checkpoint adapter "
+                    f"`{adapter.get('sha256')}` bytes {_fmt_count(adapter.get('bytes'))}"
+                )
+            else:
+                lines.append(
+                    f"- Variant `{_md_escape(variant)}` seed {seed}: {ident.get('kind')} identity "
+                    f"`{json.dumps(ident.get('payload'), ensure_ascii=False, sort_keys=True)}`"
+                )
+        for issue in info.get("linkage_drift", []):
+            lines.append(
+                f"- LINKAGE DRIFT variant `{_md_escape(variant)}` [{issue.get('code')}]: {issue.get('detail')}"
+            )
+        for issue in info.get("conflicts", []):
+            lines.append(
+                f"- CONFLICT variant `{_md_escape(variant)}` [{issue.get('code')}]: {issue.get('detail')}"
+            )
+        for ref in info.get("missing", []):
+            lines.append(
+                f"- identity missing for variant `{_md_escape(variant)}` seed {ref.get('seed')} "
+                f"dir `{_md_escape(ref.get('dir'))}`"
+            )
+    lines.append("")
     lines.append("## Summary by seed")
     lines.append("")
     lines.append(
@@ -3178,6 +3341,7 @@ def _compare_runs(runs: list[dict[str, Any]], baseline: str) -> dict[str, Any]:
                 "between_seeds": _pairwise_seed_consistency(seed_map, ids),
             },
             "timestamp_problems": _variant_timestamp_problems(seed_map, ids),
+            "identity_linkage": comp["identity_linkage"]["variants"][variant],
         }
 
     comparisons: dict[str, Any] = {}
@@ -3278,6 +3442,7 @@ def _compare_runs(runs: list[dict[str, Any]], baseline: str) -> dict[str, Any]:
                 for variant, seed_map in variants.items()
             },
         },
+        "identity_linkage": comp["identity_linkage"],
         "profile_distributions": _profile_distributions_doc(baseline_run),
         "variants": variants_doc,
         "comparisons": comparisons,

@@ -11,7 +11,7 @@ import re
 import sys
 import time
 import unicodedata
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -26,6 +26,21 @@ if hasattr(sys.stdout, "reconfigure"):
 import num2words  # pure Python; verbalises integer tokens (upstream omnivoice[tn])
 
 NUM2WORDS_VERSION = version("num2words")
+
+
+def _faster_whisper_version() -> str | None:
+    try:
+        return version("faster-whisper")
+    except PackageNotFoundError:
+        try:
+            import faster_whisper
+        except Exception:
+            return None
+        value = getattr(faster_whisper, "__version__", None)
+        return value if isinstance(value, str) and value else None
+
+
+FASTER_WHISPER_VERSION = _faster_whisper_version()
 
 ROOT = paths.repo_root()
 
@@ -199,6 +214,7 @@ def main() -> None:
         "phrases_sha256": hashlib.sha256(phrases_path.read_bytes()).hexdigest(),
         "asr": {
             "model": MODEL_NAME,
+            "faster_whisper_version": FASTER_WHISPER_VERSION,
             "device": device,
             "compute_type": compute,
             "language": LANGUAGE,

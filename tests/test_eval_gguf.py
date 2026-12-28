@@ -56,6 +56,8 @@ _install_omnivoice_stubs()
 
 from mita import paths  # noqa: E402
 from mita.eval import eval_gguf  # noqa: E402
+from mita.eval import identity as eid  # noqa: E402
+from mita.model import build_manifest as bm  # noqa: E402
 
 
 def _write_release(repo: Path, build_id: str = "build-x") -> None:
@@ -369,3 +371,378 @@ def test_valid_variant_names_are_accepted(name: str) -> None:
     assert eval_gguf.eval_guard.validate_variant(name) == name
     args = eval_gguf.build_parser().parse_args(["--variant", name])
     assert args.variant == name
+
+
+# ---- evaluation_identity + records ----
+
+
+GGUF_BUILD_ID = "20261226T000208Z-gguf-test"
+
+
+def _make_gguf_build(root: Path, build_id: str = GGUF_BUILD_ID) -> tuple[Path, dict[str, dict[str, Any]]]:
+    build_dir = root / build_id
+    files: dict[str, dict[str, Any]] = {}
+
+    def add(rel: str, data: bytes) -> None:
+        path = build_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        files[rel] = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+
+    add("models/model.safetensors", b"MODEL:" + build_id.encode())
+    add("models_compact_pruned/model.safetensors", b"PRUNED:" + build_id.encode())
+    add(f"models_gguf/{bm.GGUF_BASE_F16}", b"GGUF-F16:" + build_id.encode())
+    add(f"models_gguf/{bm.GGUF_BASE_Q8}", b"GGUF-Q8:" + build_id.encode())
+    add(f"models_gguf/{bm.GGUF_TOKENIZER}", b"GGUF-TOK:" + build_id.encode())
+    doc = {
+        "schema_version": bm.SCHEMA_VERSION,
+        "build_id": build_id,
+        "status": bm.STATUS_COMPLETE,
+        "created_at": "2026-12-26T00:00:00+00:00",
+        "inventoried_at": "2026-12-26T00:00:00+00:00",
+        "provenance": {
+            "status": "verified",
+            "origin": bm.ORIGIN_REBUILD,
+            "source": {"kind": "checkpoint", "id": "checkpoint-x", "available": True, "sha256": "a" * 64},
+            "base": {"spec": "k2-fsa/OmniVoice"},
+            "transformations": {"pipeline": []},
+            "tool_revisions": {},
+            "limitations": [],
+        },
+        "files": files,
+    }
+    assert bm.validate_manifest_doc(doc, build_dir, require_complete=False) == []
+    bm.write_manifest_atomic(build_dir, doc)
+    return build_dir, files
+
+
+def _gguf_phrases(tmp_path: Path) -> Path:
+    phrases = tmp_path / "phrases.jsonl"
+    phrases.write_text(json.dumps({"id": "p01", "text": "Привет"}) + "\n", encoding="utf-8")
+    return phrases
+
+
+def _gguf_model_meta(build_dir: Path, files: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    base_rel = f"models_gguf/{bm.GGUF_BASE_Q8}"
+    codec_rel = f"models_gguf/{bm.GGUF_TOKENIZER}"
+    return {
+        "base_gguf": str((build_dir / base_rel).resolve()),
+        "base_sha256": files[base_rel]["sha256"],
+        "base_bytes": files[base_rel]["bytes"],
+        "codec_gguf": str((build_dir / codec_rel).resolve()),
+        "codec_sha256": files[codec_rel]["sha256"],
+        "codec_bytes": files[codec_rel]["bytes"],
+    }
+
+
+def _patch_gguf_render(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    monkeypatch.setattr(eval_gguf, "check_frozen_phrases", lambda path: None)
+    monkeypatch.setattr(
+        eval_gguf,
+        "runtime_info",
+        lambda path: {
+            "binary": str(path),
+            "binary_sha256": "0" * 64,
+            "runtime_commit": "unknown",
+            "version_line": "omnivoice.cpp test",
+        },
+    )
+
+    def fake_render(
+        rows, tts_bin, base_gguf, codec_gguf, out_dir, steps, seed_base, lang, instruct, device, log_path
+    ):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text("render log", encoding="utf-8")
+        return {
+            "seed_base": seed_base,
+            "steps": steps,
+            "lang": lang,
+            "instruct": instruct,
+            "device": device,
+            "per_phrase": [
+                {"id": row["id"], "seed": seed_base * 1000 + row["_index"], "flags": []} for row in rows
+            ],
+            "first_phrase_wall_s": 0.1,
+            "wall_s_total": 0.2,
+        }
+
+    monkeypatch.setattr(eval_gguf, "render_variant", fake_render)
+    return []
+
+
+def _gguf_argv(
+    variant: str,
+    phrases: Path,
+    out_dir: Path,
+    results_dir: Path,
+    *extra: str,
+) -> list[str]:
+    return [
+        "eval_gguf.py",
+        "--variant",
+        variant,
+        "--phrases",
+        str(phrases),
+        "--out-dir",
+        str(out_dir),
+        "--results-dir",
+        str(results_dir),
+        "--skip-wer",
+        "--skip-sim",
+        *extra,
+    ]
+
+
+def test_eval_gguf_build_identity_verified_for_built_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    monkeypatch.setattr(paths, "REPO_ROOT", repo)
+    build_dir, files = _make_gguf_build(paths.builds_root())
+    phrases = _gguf_phrases(tmp_path)
+    tts_bin = tmp_path / "omnivoice-tts"
+    tts_bin.write_bytes(b"bin")
+    _patch_gguf_render(monkeypatch)
+    out_root = tmp_path / "audio"
+    results_dir = tmp_path / "results"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        _gguf_argv(
+            "gguf_v",
+            phrases,
+            out_root,
+            results_dir,
+            "--base-gguf",
+            str(build_dir / "models_gguf" / bm.GGUF_BASE_Q8),
+            "--codec-gguf",
+            str(build_dir / "models_gguf" / bm.GGUF_TOKENIZER),
+            "--tts-bin",
+            str(tts_bin),
+            "--device",
+            "CPU",
+        ),
+    )
+    eval_gguf.main()
+    result = json.loads((results_dir / "gguf_v.json").read_text(encoding="utf-8"))
+    identity = result["evaluation_identity"]
+    assert identity == {
+        "schema_version": eid.SCHEMA_VERSION,
+        "kind": eid.KIND_BUILD,
+        "build_id": GGUF_BUILD_ID,
+        "build_manifest_sha256": hashlib.sha256(
+            (build_dir / bm.MANIFEST_FILENAME).read_bytes()
+        ).hexdigest(),
+        "build_status": bm.STATUS_COMPLETE,
+        "payload": {
+            "base_gguf": f"models_gguf/{bm.GGUF_BASE_Q8}",
+            "codec_gguf": f"models_gguf/{bm.GGUF_TOKENIZER}",
+        },
+    }
+    assert eid.validate_identity_against_generation(
+        identity, result["generation"], builds_root=paths.builds_root()
+    ) == []
+    assert result["records"] == {
+        "result": "gguf_v.json",
+        "index": "gguf_index.json",
+        "render_log": "logs/gguf_v.render.log",
+    }
+    for locator in result["records"].values():
+        assert not Path(locator).is_absolute()
+        assert (results_dir / locator).is_file()
+
+
+def test_eval_gguf_bad_manifest_fails_without_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    monkeypatch.setattr(paths, "REPO_ROOT", repo)
+    build_dir, _ = _make_gguf_build(paths.builds_root())
+    (build_dir / bm.MANIFEST_FILENAME).unlink()
+    phrases = _gguf_phrases(tmp_path)
+    tts_bin = tmp_path / "omnivoice-tts"
+    tts_bin.write_bytes(b"bin")
+    _patch_gguf_render(monkeypatch)
+    results_dir = tmp_path / "results"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        _gguf_argv(
+            "gguf_bad",
+            phrases,
+            tmp_path / "audio",
+            results_dir,
+            "--base-gguf",
+            str(build_dir / "models_gguf" / bm.GGUF_BASE_Q8),
+            "--codec-gguf",
+            str(build_dir / "models_gguf" / bm.GGUF_TOKENIZER),
+            "--tts-bin",
+            str(tts_bin),
+            "--device",
+            "CPU",
+        ),
+    )
+    with pytest.raises(SystemExit) as exc:
+        eval_gguf.main()
+    assert exc.value.code == 1
+    assert "evaluation identity failed" in capsys.readouterr().err
+    assert not (results_dir / "gguf_bad.json").exists()
+
+
+def test_eval_gguf_skip_render_reuses_identity_and_legacy_omits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    monkeypatch.setattr(paths, "REPO_ROOT", repo)
+    build_dir, files = _make_gguf_build(paths.builds_root())
+    phrases = _gguf_phrases(tmp_path)
+    phrases_sha = hashlib.sha256(phrases.read_bytes()).hexdigest()
+    tts_bin = tmp_path / "omnivoice-tts"
+    tts_bin.write_bytes(b"bin")
+    monkeypatch.setattr(eval_gguf, "check_frozen_phrases", lambda path: None)
+    model_meta = _gguf_model_meta(build_dir, files)
+    audio_root = tmp_path / "audio"
+    legacy_model = {
+        "base_gguf": model_meta["base_gguf"],
+        "codec_gguf": model_meta["codec_gguf"],
+    }
+    for case, model in (("reuse", model_meta), ("legacy", legacy_model)):
+        variant = f"gguf_{case}"
+        audio_dir = audio_root / variant
+        audio_dir.mkdir(parents=True)
+        wav = b"RIFF-fake"
+        (audio_dir / "p01.wav").write_bytes(wav)
+        meta = {
+            "phrases": str(phrases),
+            "phrases_sha256": phrases_sha,
+            "instruct": "mita",
+            "language": "ru",
+            "seed": 1234,
+            "params": {"steps": 64, "language": "ru", "batch": 1},
+            "renderer": {"kind": "test"},
+            "model": model,
+            "n_phrases": 1,
+            "per_phrase": [
+                {
+                    "id": "p01",
+                    "seed": 1234000,
+                    "wav_sha256": hashlib.sha256(wav).hexdigest(),
+                    "wav_bytes": len(wav),
+                    "flags": [],
+                }
+            ],
+        }
+        (audio_dir / "generation_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        results_dir = tmp_path / f"results_{case}"
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            _gguf_argv(
+                variant,
+                phrases,
+                audio_root,
+                results_dir,
+                "--base-gguf",
+                model_meta["base_gguf"],
+                "--codec-gguf",
+                model_meta["codec_gguf"],
+                "--tts-bin",
+                str(tts_bin),
+                "--device",
+                "CPU",
+                "--skip-render",
+            ),
+        )
+        eval_gguf.main()
+        result = json.loads((results_dir / f"{variant}.json").read_text(encoding="utf-8"))
+        assert result["reused_audio"] is True
+        if case == "reuse":
+            assert result["evaluation_identity"]["kind"] == eid.KIND_BUILD
+            assert result["evaluation_identity"]["build_id"] == GGUF_BUILD_ID
+        else:
+            assert "evaluation_identity" not in result
+
+
+def test_eval_gguf_adopt_does_not_infer_build_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    monkeypatch.setattr(paths, "REPO_ROOT", repo)
+    build_dir, files = _make_gguf_build(paths.builds_root())
+    phrases = _gguf_phrases(tmp_path)
+    phrases_sha = hashlib.sha256(phrases.read_bytes()).hexdigest()
+    monkeypatch.setattr(eval_gguf, "check_frozen_phrases", lambda path: None)
+
+    def fake_adopt(src_dir, audio_dir, rows, phrases_path, variant):
+        audio_dir.mkdir(parents=True, exist_ok=True)
+        return {
+            "phrases": str(phrases_path),
+            "phrases_sha256": phrases_sha,
+            "instruct": "mita",
+            "language": "ru",
+            "seed": 1234,
+            "params": {"steps": 64, "language": "ru", "batch": 1},
+            "renderer": {
+                "kind": "PyTorch reference audio, adopted (not rendered by this script)",
+                "source_model": str(build_dir / "models"),
+                "source_model_sha256": files["models/model.safetensors"]["sha256"],
+            },
+            "n_phrases": 1,
+            "per_phrase": [{"id": "p01", "seed": 1234000, "flags": []}],
+            "variant": variant,
+        }
+
+    monkeypatch.setattr(eval_gguf, "adopt_wavs", fake_adopt)
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    results_dir = tmp_path / "results"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        _gguf_argv("gguf_adopt", phrases, tmp_path / "audio", results_dir, "--adopt-wavs", str(src_dir)),
+    )
+    eval_gguf.main()
+    result = json.loads((results_dir / "gguf_adopt.json").read_text(encoding="utf-8"))
+    assert result["reused_audio"] is True
+    assert "evaluation_identity" not in result
+    assert "render_log" not in result["records"]
+
+
+def test_eval_gguf_mixed_build_external_pair_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    monkeypatch.setattr(paths, "REPO_ROOT", repo)
+    build_dir, _ = _make_gguf_build(paths.builds_root())
+    external = tmp_path / "external" / "tokenizer.gguf"
+    external.parent.mkdir(parents=True)
+    external.write_bytes(b"EXTERNAL-TOK")
+    phrases = _gguf_phrases(tmp_path)
+    tts_bin = tmp_path / "omnivoice-tts"
+    tts_bin.write_bytes(b"bin")
+    _patch_gguf_render(monkeypatch)
+    results_dir = tmp_path / "results"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        _gguf_argv(
+            "gguf_mixed",
+            phrases,
+            tmp_path / "audio",
+            results_dir,
+            "--base-gguf",
+            str(build_dir / "models_gguf" / bm.GGUF_BASE_Q8),
+            "--codec-gguf",
+            str(external),
+            "--tts-bin",
+            str(tts_bin),
+            "--device",
+            "CPU",
+        ),
+    )
+    with pytest.raises(SystemExit) as exc:
+        eval_gguf.main()
+    assert exc.value.code == 1
+    assert "evaluation identity failed" in capsys.readouterr().err
+    assert not (results_dir / "gguf_mixed.json").exists()

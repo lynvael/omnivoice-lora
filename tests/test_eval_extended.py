@@ -16,7 +16,9 @@ from typing import Any
 
 import pytest
 
+from mita import paths
 from mita.eval import extended
+from mita.eval import identity as eid
 
 
 def _sha(data: bytes) -> str:
@@ -1965,3 +1967,330 @@ def test_real_cli_speaker_embeddings_drift_profile_distance(tmp_path: Path) -> N
     assert paired["profile_distance.game"]["delta_mean"] is not None
     assert paired["profile_cosine.game"]["n"] == 2
     assert doc["comparability"]["status"] == "ok"
+
+
+# ---------------------------------------------------------------------------
+# evaluation identity linkage in measure/compare
+
+
+def _attach_result_identity(inputs: dict[str, Any], identity: Any) -> None:
+    result = json.loads(inputs["result_path"].read_text(encoding="utf-8"))
+    result["evaluation_identity"] = identity
+    _write_json(inputs["result_path"], result)
+    inputs["result"] = result
+
+
+def _make_identity_inputs(
+    tmp_path: Path,
+    variant: str,
+    *,
+    seed: int = 1234,
+    model: str = "k2-fsa/OmniVoice",
+    lora_adapter: str | None = None,
+    meta_extra: dict[str, Any] | None = None,
+    with_identity: bool = True,
+    identity_override: Any = None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    if lora_adapter is not None:
+        extra = {
+            "adapter_sha256": (meta_extra or {}).get("adapter_sha256", "a" * 64),
+            "adapter_path_resolved": str(Path(lora_adapter).resolve()),
+            "adapter_bytes": 123,
+        }
+        if meta_extra:
+            extra.update(meta_extra)
+    else:
+        extra = dict(meta_extra or {})
+    inputs = make_run_inputs(
+        tmp_path,
+        variant,
+        seed=seed,
+        model=model,
+        lora_adapter=lora_adapter,
+        meta_extra=extra or None,
+    )
+    identity = None
+    if with_identity:
+        identity = identity_override
+        if identity is None:
+            identity = eid.resolve_evaluation_identity(inputs["meta"])
+        _attach_result_identity(inputs, identity)
+    return inputs, identity
+
+
+def test_measure_validates_and_copies_evaluation_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_fake_audio(monkeypatch)
+    inputs, identity = _make_identity_inputs(
+        tmp_path, "v1", lora_adapter="/adapters/v1"
+    )
+    assert identity is not None
+    assert identity["kind"] == eid.KIND_CHECKPOINT
+    # dry-run validates too and writes nothing
+    dry = tmp_path / "measured" / "dry"
+    rc = extended.main(measure_argv(inputs, dry))
+    assert rc == 0
+    assert not dry.exists()
+    out = tmp_path / "measured" / "v1"
+    rc = extended.main(measure_argv(inputs, out, write=True))
+    assert rc == 0
+    run_doc = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert run_doc["evaluation_identity"] == identity
+    assert run_doc["inputs"]["result"]["path"] == str(inputs["result_path"])
+    assert run_doc["outputs"] == ["run.json", "measurements.jsonl", "profiles.json"]
+
+
+def test_measure_omits_evaluation_identity_for_legacy_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_fake_audio(monkeypatch)
+    inputs, identity = _make_identity_inputs(tmp_path, "legacy", with_identity=False)
+    assert identity is None
+    out = tmp_path / "measured" / "legacy"
+    rc = extended.main(measure_argv(inputs, out, write=True))
+    assert rc == 0
+    run_doc = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert "evaluation_identity" not in run_doc
+
+
+@pytest.mark.parametrize("write", [False, True])
+@pytest.mark.parametrize(
+    ("mutate", "needle"),
+    [
+        ("malformed", "evaluation_identity is invalid"),
+        ("bad_schema", "evaluation_identity is invalid"),
+        ("contradictory", "contradicts result.generation"),
+        ("no_generation", "cannot be verified"),
+    ],
+)
+def test_measure_rejects_invalid_identity_before_output(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    write: bool,
+    mutate: str,
+    needle: str,
+) -> None:
+    inputs, identity = _make_identity_inputs(tmp_path, "v1", lora_adapter="/adapters/v1")
+    result = json.loads(inputs["result_path"].read_text(encoding="utf-8"))
+    if mutate == "malformed":
+        result["evaluation_identity"] = ["not", "an", "object"]
+    elif mutate == "bad_schema":
+        broken = json.loads(json.dumps(identity))
+        broken["adapter"]["sha256"] = "short"
+        result["evaluation_identity"] = broken
+    elif mutate == "contradictory":
+        broken = json.loads(json.dumps(identity))
+        broken["adapter"]["sha256"] = "b" * 64
+        result["evaluation_identity"] = broken
+    else:
+        result.pop("generation")
+    _write_json(inputs["result_path"], result)
+    out = tmp_path / "measured" / "bad"
+    rc = extended.main(measure_argv(inputs, out, write=write))
+    assert rc == 2
+    assert needle in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_compare_identity_linkage_ok_same_identity_across_seeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install_fake_audio(monkeypatch)
+    run_dirs: list[Path] = []
+    for variant in ("base", "cand"):
+        for seed in (1234, 2345):
+            inputs, identity = _make_identity_inputs(
+                tmp_path, variant, seed=seed, lora_adapter=f"/adapters/{variant}"
+            )
+            out = tmp_path / "measured" / f"{variant}_{seed}"
+            rc = extended.main(measure_argv(inputs, out, write=True))
+            assert rc == 0, capsys.readouterr().err
+            run_dirs.append(out)
+    out = tmp_path / "cmp_identity_ok"
+    rc = extended.main(_compare_argv(run_dirs, out, baseline="base", write=True))
+    assert rc == 0, capsys.readouterr().err
+    doc = json.loads((out / "comparison.json").read_text(encoding="utf-8"))
+    assert doc["identity_linkage"]["status"] == "ok"
+    assert doc["identity_linkage"]["available"] is True
+    assert doc["identity_linkage"]["complete"] is True
+    assert doc["identity_linkage"]["consistent"] is True
+    assert doc["identity_linkage"]["weights_consistent"] is True
+    for variant in ("base", "cand"):
+        info = doc["identity_linkage"]["variants"][variant]
+        assert info["status"] == "ok"
+        assert info["n_runs"] == 2
+        assert info["missing"] == []
+        assert info["linkage_drift"] == []
+        assert doc["variants"][variant]["identity_linkage"] == info
+        assert all(run["evaluation_identity"]["kind"] == "checkpoint" for run in info["runs"])
+    # identity presence/absence never changes strict comparability semantics
+    assert doc["comparability"]["status"] == "ok"
+    assert doc["comparability"]["strict"] is True
+    assert doc["comparability"]["not_strict_reasons"] == []
+    checks = {item["name"]: item["status"] for item in doc["comparability"]["checks"]}
+    assert checks["model_adapter_identity_within_variant"] == "verified"
+    report = (out / "report.md").read_text(encoding="utf-8")
+    assert "## Evaluation identity linkage" in report
+    assert "Overall linkage status: `ok`" in report
+    assert "checkpoint" in report
+
+
+def test_compare_identity_linkage_missing_is_unavailable_and_strict_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install_fake_audio(monkeypatch)
+    run_dirs: list[Path] = []
+    for seed in (1234, 2345):
+        inputs, _ = _make_identity_inputs(tmp_path, "base", seed=seed, with_identity=False)
+        out = tmp_path / "measured" / f"base_{seed}"
+        rc = extended.main(measure_argv(inputs, out, write=True))
+        assert rc == 0, capsys.readouterr().err
+        run_dirs.append(out)
+    out = tmp_path / "cmp_identity_missing"
+    rc = extended.main(_compare_argv(run_dirs, out, baseline="base", write=True))
+    assert rc == 0, capsys.readouterr().err
+    doc = json.loads((out / "comparison.json").read_text(encoding="utf-8"))
+    linkage = doc["identity_linkage"]
+    assert linkage["status"] == "unavailable"
+    assert linkage["available"] is False
+    assert linkage["complete"] is False
+    assert linkage["consistent"] is True
+    assert linkage["weights_consistent"] is True
+    info = linkage["variants"]["base"]
+    assert info["status"] == "unavailable"
+    assert len(info["missing"]) == 2
+    assert info["conflicts"] == []
+    assert info["linkage_drift"] == []
+    comp = doc["comparability"]
+    assert comp["status"] == "ok"
+    assert comp["strict"] is True
+    assert comp["not_strict_reasons"] == []
+    report = (out / "report.md").read_text(encoding="utf-8")
+    assert "## Evaluation identity linkage" in report
+    assert "evaluation identity unavailable" in report
+    assert "NOT STRICT" not in report
+
+
+def test_compare_identity_linkage_partial_is_reported_separately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install_fake_audio(monkeypatch)
+    model_dir = tmp_path / "external_model"
+    model_dir.mkdir()
+    model_path = str(model_dir.resolve())
+    run_dirs: list[Path] = []
+    for seed in (1234, 2345):
+        inputs, identity = _make_identity_inputs(
+            tmp_path,
+            "base",
+            seed=seed,
+            model=model_path,
+            meta_extra={"model_sha256": "1" * 64, "model_bytes": 1000},
+            with_identity=(seed == 1234),
+        )
+        if seed == 1234:
+            assert identity is not None and identity["kind"] == eid.KIND_STANDALONE
+        out = tmp_path / "measured" / f"base_{seed}"
+        rc = extended.main(measure_argv(inputs, out, write=True))
+        assert rc == 0, capsys.readouterr().err
+        run_dirs.append(out)
+    out = tmp_path / "cmp_identity_partial"
+    rc = extended.main(_compare_argv(run_dirs, out, baseline="base", write=True))
+    assert rc == 0, capsys.readouterr().err
+    doc = json.loads((out / "comparison.json").read_text(encoding="utf-8"))
+    linkage = doc["identity_linkage"]
+    assert linkage["status"] == "partial"
+    assert linkage["available"] is True
+    assert linkage["complete"] is False
+    info = linkage["variants"]["base"]
+    assert info["status"] == "partial"
+    assert len(info["missing"]) == 1
+    assert info["missing"][0]["seed"] == 2345
+    assert doc["comparability"]["status"] == "ok"
+    assert doc["comparability"]["strict"] is True
+    assert doc["comparability"]["not_strict_reasons"] == []
+    report = (out / "report.md").read_text(encoding="utf-8")
+    assert "Overall linkage status: `partial`" in report
+
+
+def test_compare_identity_linkage_manifest_drift_is_reported_not_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install_fake_audio(monkeypatch)
+    repo = tmp_path / "repo"
+    monkeypatch.setattr(paths, "REPO_ROOT", repo)
+    build_id = "20261226T000208Z-drift"
+    model_path = str(paths.builds_root() / build_id / "models")
+    base_identity = {
+        "schema_version": eid.SCHEMA_VERSION,
+        "kind": eid.KIND_BUILD,
+        "build_id": build_id,
+        "build_manifest_sha256": "a" * 64,
+        "build_status": "complete",
+        "payload": {"model": "models/model.safetensors"},
+    }
+    run_dirs: list[Path] = []
+    for seed, manifest_sha in ((1234, "a" * 64), (2345, "b" * 64)):
+        identity = {**base_identity, "build_manifest_sha256": manifest_sha}
+        inputs, _ = _make_identity_inputs(
+            tmp_path,
+            "base",
+            seed=seed,
+            model=model_path,
+            meta_extra={"model_sha256": "1" * 64, "model_bytes": 1000},
+            identity_override=identity,
+        )
+        out = tmp_path / "measured" / f"base_{seed}"
+        rc = extended.main(measure_argv(inputs, out, write=True))
+        assert rc == 0, capsys.readouterr().err
+        run_dirs.append(out)
+    out = tmp_path / "cmp_identity_drift"
+    rc = extended.main(_compare_argv(run_dirs, out, baseline="base", write=True))
+    assert rc == 0, capsys.readouterr().err
+    doc = json.loads((out / "comparison.json").read_text(encoding="utf-8"))
+    linkage = doc["identity_linkage"]
+    assert linkage["status"] == "drift"
+    assert linkage["weights_consistent"] is True
+    assert linkage["consistent"] is False
+    info = linkage["variants"]["base"]
+    assert info["status"] == "drift"
+    assert info["weights_consistent"] is True
+    assert len(info["linkage_drift"]) == 1
+    assert info["linkage_drift"][0]["code"] == "build_manifest_changed"
+    assert info["conflicts"] == []
+    assert info["missing"] == []
+    assert doc["comparability"]["status"] == "ok"
+    assert doc["comparability"]["strict"] is True
+    assert doc["comparability"]["not_strict_reasons"] == []
+    report = (out / "report.md").read_text(encoding="utf-8")
+    assert "LINKAGE DRIFT" in report
+    assert "build_manifest_changed" in report
+    assert "Overall linkage status: `drift`" in report
+
+
+def test_compare_identity_linkage_conflict_fails_before_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install_fake_audio(monkeypatch)
+    run_dirs: list[Path] = []
+    for seed in (1234, 2345):
+        inputs, _ = _make_identity_inputs(
+            tmp_path, "base", seed=seed, lora_adapter="/adapters/base"
+        )
+        out = tmp_path / "measured" / f"base_{seed}"
+        rc = extended.main(measure_argv(inputs, out, write=True))
+        assert rc == 0, capsys.readouterr().err
+        run_dirs.append(out)
+    run_doc_path = run_dirs[1] / "run.json"
+    run_doc = json.loads(run_doc_path.read_text(encoding="utf-8"))
+    assert run_doc["evaluation_identity"]["adapter"]["sha256"] == "a" * 64
+    run_doc["evaluation_identity"]["adapter"]["sha256"] = "b" * 64
+    _write_json(run_doc_path, run_doc)
+    out = tmp_path / "cmp_identity_conflict"
+    rc = extended.main(_compare_argv(run_dirs, out, baseline="base", write=True))
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "evaluation identity conflict" in err
+    assert "identity_generation_contradiction" in err
+    assert not out.exists()
