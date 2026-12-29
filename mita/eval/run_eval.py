@@ -34,7 +34,14 @@ from mita.runtime.model_args import (  # noqa: E402
 ROOT = paths.repo_root()
 sys.path.insert(0, str(ROOT))
 
-PROJECT_PYTHON = paths.venv_root() / "Scripts" / "python.exe"
+def _venv_python(venv_root: Path, platform_name: str | None = None) -> Path:
+    platform_name = sys.platform if platform_name is None else platform_name
+    if platform_name == "win32":
+        return venv_root / "Scripts" / "python.exe"
+    return venv_root / "bin" / "python"
+
+
+PROJECT_PYTHON = _venv_python(paths.venv_root())
 BASELINE_VARIANTS = ("base_native", "base_mita_tag")
 BOOTSTRAP_N = 2000
 BOOTSTRAP_SEED = 20261115
@@ -348,8 +355,18 @@ def stage_wer(args, audio_dir: Path, results_dir: Path, variant: str) -> tuple[d
     ]
     if args.limit > 0:
         cmd += ["--limit", str(args.limit)]
+    from mita.eval.wer import with_posix_cuda_libs_env
+
     t0 = time.time()
-    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    proc = subprocess.run(
+        cmd,
+        cwd=ROOT,
+        env=with_posix_cuda_libs_env(venv_root=paths.venv_root()),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
     wall = time.time() - t0
     with open(log_path, "w", encoding="utf-8") as f:
         f.write(f"$ {' '.join(cmd)}\n\n--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}\n")

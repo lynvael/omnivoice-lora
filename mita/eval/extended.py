@@ -780,6 +780,8 @@ def _recorded_sim_refs(result: dict) -> dict[str, Any] | None:
 
 
 def _validate_refs(refs_path: Path, result: dict) -> dict[str, Any]:
+    from mita.eval.speaker_sim import resolve_ref_audio_path
+
     if not refs_path.is_file():
         raise ExtendedError(f"refs JSON not found: {refs_path}")
     refs_doc = _read_json(refs_path, "refs JSON")
@@ -810,7 +812,7 @@ def _validate_refs(refs_path: Path, result: dict) -> dict[str, Any]:
                 if not isinstance(audio_path, str) or not audio_path:
                     available = False
                     break
-                path_obj = paths.resolve_artifact_file(audio_path)
+                path_obj = resolve_ref_audio_path(audio_path)
                 if not path_obj.is_file():
                     available = False
                     break

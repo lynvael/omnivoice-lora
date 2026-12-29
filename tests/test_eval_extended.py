@@ -748,6 +748,60 @@ def test_refs_hash_verification(tmp_path: Path, monkeypatch, capsys) -> None:
     assert "refs content sha256 mismatch" in capsys.readouterr().err
 
 
+def test_refs_validation_maps_windows_absolute_paths(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    monkeypatch.setattr(paths, "REPO_ROOT", repo)
+    audio_bytes = b"legacy-ref-audio"
+    mapped = repo / "artifacts" / "inputs" / "raw" / "finetune" / "audio" / "win_ref.ogg"
+    mapped.parent.mkdir(parents=True)
+    mapped.write_bytes(audio_bytes)
+    win_slash = "C:/develop/omnivoice-lora/data/raw/finetune/audio/win_ref.ogg"
+    win_backslash = chr(92).join(["C:", "develop", "omnivoice-lora", "data", "raw", "finetune", "audio", "win_ref.ogg"])
+    for raw in (win_slash, win_backslash):
+        refs_doc = {"refs": [{"id": "r1", "audio_path": raw}]}
+        refs_path = tmp_path / f"sim_refs_{len(raw)}.json"
+        _write_json(refs_path, refs_doc)
+        file_sha = _sha(refs_path.read_bytes())
+        content_sha = hashlib.sha256((raw + "\n" + _sha(audio_bytes) + "\n").encode()).hexdigest()
+        result = {
+            "sim": {
+                "refs": {
+                    "n": 1,
+                    "sim_refs_sha256": file_sha,
+                    "refs_sha256": content_sha,
+                }
+            }
+        }
+        info = extended._validate_refs(refs_path, result)
+        assert info["file_verified"] is True
+        assert info["content_verified"] is True
+        assert info["warnings"] == []
+
+        bad = {
+            "sim": {
+                "refs": {
+                    "n": 1,
+                    "sim_refs_sha256": file_sha,
+                    "refs_sha256": "f" * 64,
+                }
+            }
+        }
+        with pytest.raises(extended.ExtendedError, match="refs content sha256 mismatch"):
+            extended._validate_refs(refs_path, bad)
+
+        bad_file = {
+            "sim": {
+                "refs": {
+                    "n": 1,
+                    "sim_refs_sha256": "0" * 64,
+                    "refs_sha256": content_sha,
+                }
+            }
+        }
+        with pytest.raises(extended.ExtendedError, match="refs file sha256 mismatch"):
+            extended._validate_refs(refs_path, bad_file)
+
+
 def test_profile_manifest_validation_failures(tmp_path: Path, capsys) -> None:
     profiles = make_profiles(tmp_path, game=[("g1", b"game-1")], teacher=[("t1", b"teacher-1")])
     audio_file = profiles["audio_root"] / "audio" / "game_g1.wav"

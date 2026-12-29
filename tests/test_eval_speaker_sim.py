@@ -146,3 +146,21 @@ def test_build_refs_writes_preview_outside_frozen_eval(
     assert doc["source"] == str(manifest.relative_to(repo))
     on_disk = json.loads(out.read_text(encoding="utf-8"))
     assert on_disk == doc
+
+
+def test_resolve_ref_audio_path_maps_windows_absolute_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    monkeypatch.setattr(paths, "REPO_ROOT", repo)
+    audio_bytes = b"windows-ref-audio"
+    mapped = repo / "artifacts" / "inputs" / "raw" / "finetune" / "audio" / "win_ref.ogg"
+    mapped.parent.mkdir(parents=True)
+    mapped.write_bytes(audio_bytes)
+    win_slash = "C:/develop/omnivoice-lora/data/raw/finetune/audio/win_ref.ogg"
+    win_backslash = chr(92).join(["C:", "develop", "omnivoice-lora", "data", "raw", "finetune", "audio", "win_ref.ogg"])
+    for raw in (win_slash, win_backslash):
+        resolved = speaker_sim.resolve_ref_audio_path(raw)
+        assert resolved == mapped.resolve()
+        refs = [{"id": "win_ref", "audio_path": raw}]
+        assert speaker_sim.refs_sha256(refs) == _expected_refs_sha(raw, audio_bytes)

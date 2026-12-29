@@ -119,11 +119,45 @@ def build_refs(out_path: Path, force: bool = False) -> dict:
     return doc
 
 
+def _windows_data_suffix(raw_path: str) -> str | None:
+    normalized = raw_path.replace("\\", "/")
+    parts = [part for part in normalized.split("/") if part not in ("", ".")]
+    try:
+        idx = parts.index("data")
+    except ValueError:
+        return None
+    if any(part == ".." for part in parts[idx:]):
+        return None
+    return "/".join(parts[idx:])
+
+
+def resolve_ref_audio_path(audio_path: str | Path) -> Path:
+    """Resolve a frozen refs audio path, including legacy Windows absolute paths on POSIX.
+
+    ``eval/sim_refs.json`` stores absolute Windows paths (``C:/.../data/raw/...``). On
+    Linux those do not exist; map the ``data/...`` suffix through the legacy artifact
+    layout so the same frozen refs file works on the server.
+    """
+    direct = paths.resolve_artifact_file(audio_path)
+    if direct.is_file():
+        return direct
+    raw = str(audio_path)
+    normalized = raw.replace("\\", "/")
+    is_windows_abs = len(normalized) >= 3 and normalized[1] == ":" and normalized[2] == "/"
+    if is_windows_abs or "\\" in raw or "/data/" in f"/{normalized}":
+        suffix = _windows_data_suffix(raw)
+        if suffix is not None:
+            mapped = paths.legacy_artifact_path(suffix)
+            if mapped is not None and mapped.is_file():
+                return mapped
+    return direct
+
+
 def refs_sha256(refs: list[dict]) -> str:
     """Content hash over sorted (path, file sha256) of the reference clips."""
     h = hashlib.sha256()
     for r in sorted(refs, key=lambda r: r["audio_path"]):
-        p = paths.resolve_artifact_file(r["audio_path"])
+        p = resolve_ref_audio_path(r["audio_path"])
         if not p.is_file():
             sys.exit(f"reference audio missing: {p}")
         fsha = hashlib.sha256(p.read_bytes()).hexdigest()
@@ -238,7 +272,7 @@ def compute(
         return torch.nn.functional.normalize(emb, dim=0)
 
     ref_embs = torch.stack(
-        [embed(str(paths.resolve_artifact_file(r["audio_path"]))) for r in refs]
+        [embed(str(resolve_ref_audio_path(r["audio_path"]))) for r in refs]
     )
     centroid = torch.nn.functional.normalize(ref_embs.mean(dim=0), dim=0)
 

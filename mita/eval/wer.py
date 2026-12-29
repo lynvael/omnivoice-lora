@@ -23,9 +23,16 @@ from mita.eval import eval_guard  # noqa: E402
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
-import num2words  # pure Python; verbalises integer tokens (upstream omnivoice[tn])
+def _num2words_version() -> str | None:
+    try:
+        return version("num2words")
+    except PackageNotFoundError:
+        return None
 
-NUM2WORDS_VERSION = version("num2words")
+
+# num2words is imported lazily in normalize(); wer.py stays importable in envs without it
+# (e.g. the vendor venv where run_eval imports the CUDA env helpers from this module).
+NUM2WORDS_VERSION = _num2words_version()
 
 
 def _faster_whisper_version() -> str | None:
@@ -49,11 +56,125 @@ LANGUAGE = "ru"
 BEAM_SIZE = 5
 PROBE = None  # built lazily in load_asr
 
-if sys.platform == "win32":  # ctranslate2 CUDA DLLs (same workaround as data/transcribe_stt.py)
-    for _pkg in ("cublas", "cudnn", "cuda_runtime", "cuda_nvrtc"):
-        _d = paths.venv_root() / "Lib" / "site-packages" / "nvidia" / _pkg / "bin"
-        if _d.is_dir():
-            os.environ["PATH"] = str(_d) + os.pathsep + os.environ["PATH"]
+def configure_windows_cuda_dlls(
+    platform_name: str | None = None,
+    venv_root: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> list[Path]:
+    """Windows-only ctranslate2 CUDA DLL PATH workaround; POSIX uses the system loader."""
+    platform_name = sys.platform if platform_name is None else platform_name
+    if platform_name != "win32":
+        return []
+    root = paths.venv_root() if venv_root is None else Path(venv_root)
+    environ = os.environ if env is None else env
+    added: list[Path] = []
+    for pkg in ("cublas", "cudnn", "cuda_runtime", "cuda_nvrtc"):
+        d = root / "Lib" / "site-packages" / "nvidia" / pkg / "bin"
+        if d.is_dir():
+            environ["PATH"] = str(d) + os.pathsep + environ.get("PATH", "")
+            added.append(d)
+    return added
+
+
+_POSIX_CUDA_PRELOAD_NAMES = (
+    "libcublasLt.so.12",
+    "libcublas.so.12",
+    "libcudart.so.12",
+    "libcudnn.so.9",
+    "libnvrtc.so.12",
+)
+_PRELOADED_HANDLES: list[object] = []
+
+
+def posix_cuda_lib_dirs(venv_root: Path | None = None, platform_name: str | None = None) -> list[Path]:
+    """Existing ``<venv>/lib/python*/site-packages/nvidia/*/lib`` dirs (always empty on Windows)."""
+    platform_name = sys.platform if platform_name is None else platform_name
+    if platform_name == "win32":
+        return []
+    root = paths.venv_root() if venv_root is None else Path(venv_root)
+    seen: set[str] = set()
+    dirs: list[Path] = []
+    for d in sorted(root.glob("lib/python*/site-packages/nvidia/*/lib")):
+        if not d.is_dir():
+            continue
+        key = str(d.resolve())
+        if key in seen:
+            continue
+        seen.add(key)
+        dirs.append(d)
+    return dirs
+
+
+def with_posix_cuda_libs_env(
+    env: dict[str, str] | None = None,
+    venv_root: Path | None = None,
+    platform_name: str | None = None,
+) -> dict[str, str]:
+    """Return a copy of ``env`` with pip nvidia ``*/lib`` dirs prepended to ``LD_LIBRARY_PATH``.
+
+    Intended to be passed to subprocesses so glibc reads the path at process start.
+    Windows (no POSIX dirs) returns the env copy unchanged.
+    """
+    result = dict(os.environ if env is None else env)
+    dirs = posix_cuda_lib_dirs(venv_root=venv_root, platform_name=platform_name)
+    if not dirs:
+        return result
+    parts: list[str] = []
+    seen: set[str] = set()
+    for d in dirs:
+        value = str(d)
+        if value not in seen:
+            seen.add(value)
+            parts.append(value)
+    existing = result.get("LD_LIBRARY_PATH", "")
+    for part in existing.split(os.pathsep):
+        if part and part not in seen:
+            seen.add(part)
+            parts.append(part)
+    result["LD_LIBRARY_PATH"] = os.pathsep.join(parts)
+    return result
+
+
+def preload_posix_cuda_libs(
+    venv_root: Path | None = None,
+    platform_name: str | None = None,
+    loader=None,
+) -> list[str]:
+    """Fallback for direct ``wer.py`` execution: dlopen pip CUDA libs RTLD_GLOBAL before ctranslate2.
+
+    LD_LIBRARY_PATH cannot help once the process is running; this makes the libraries visible
+    to ctranslate2's bare-soname dlopen calls. A failing load is an explicit error (no fallback).
+    """
+    platform_name = sys.platform if platform_name is None else platform_name
+    if platform_name == "win32":
+        return []
+    dirs = posix_cuda_lib_dirs(venv_root=venv_root, platform_name=platform_name)
+    if not dirs:
+        return []
+    if loader is None:
+        import ctypes
+
+        rtl_global = getattr(ctypes, "RTLD_GLOBAL", 0)
+
+        def loader_default(path: Path):
+            return ctypes.CDLL(str(path), mode=rtl_global)
+
+        loader = loader_default
+    loaded: list[str] = []
+    for name in _POSIX_CUDA_PRELOAD_NAMES:
+        path = next((d / name for d in dirs if (d / name).is_file()), None)
+        if path is None:
+            continue
+        try:
+            handle = loader(path)
+        except Exception as exc:
+            raise RuntimeError(f"CUDA library preload failed for {path}: {type(exc).__name__}: {exc}") from exc
+        _PRELOADED_HANDLES.append(handle)
+        loaded.append(str(path))
+    return loaded
+
+
+configure_windows_cuda_dlls()
 
 
 def verify_frozen(phrases_path: Path, allow_drift: bool) -> None:
@@ -83,7 +204,11 @@ def normalize(text: str) -> str:
     text = re.sub(r"\s+", " ", text).strip()
 
     def verbalise(tok: str) -> str:
-        return num2words.num2words(int(tok), lang="ru") if re.fullmatch(r"\d+", tok) else tok
+        if not re.fullmatch(r"\d+", tok):
+            return tok
+        import num2words
+
+        return num2words.num2words(int(tok), lang="ru")
 
     text = " ".join(verbalise(t) for t in text.split())
     return re.sub(r"\s+", " ", text).strip()
@@ -125,6 +250,8 @@ def word_levenshtein(ref: list[str], hyp: list[str]) -> tuple[int, int, int]:
 
 def load_asr():
     import numpy as np
+
+    preload_posix_cuda_libs()
     from faster_whisper import WhisperModel
 
     global PROBE
