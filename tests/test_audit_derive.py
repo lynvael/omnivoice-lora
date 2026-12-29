@@ -559,6 +559,12 @@ def test_derive_dry_run_cli_and_help(tmp_path: Path) -> None:
         {"text_overrides": {"clip": {"status": "applied", "text": ""}}},
         {"text_overrides": {"clip": {"status": "applied", "text": "x", "unknown": 1}}},
         {"clip_overrides": {"clip": "maybe"}},
+        {"split_overrides": "train"},
+        {"split_overrides": ["train"]},
+        {"split_overrides": {"clip": "test"}},
+        {"split_overrides": {"clip": "val"}},
+        {"split_overrides": {"clip": True}},
+        {"split_overrides": {"clip": None}},
         {"notes": {"clip": ""}},
     ],
 )
@@ -818,6 +824,196 @@ def test_derive_separate_pool_policy_and_status(tmp_path: Path) -> None:
     assert "Separate_pool-клипов нет" not in report
 
 
+def test_split_override_moves_included_clip_and_records_provenance(tmp_path: Path) -> None:
+    source_dir, _ = _make_source_run(tmp_path)
+    source_manifest = {row["clip_id"]: row for row in _rows(tmp_path / "dataset" / "manifest.jsonl")}
+    policy_path = _write_policy(
+        tmp_path, name="policy_split.json", split_overrides={"teacher_plain": "train"}
+    )
+    plan = derive.build_derivation(source_dir, policy_path)
+    counts = plan["counts"]
+    assert counts["included"] == 7
+    assert counts["source_by_split"] == {"dev": 3, "train": 7}
+    assert counts["included_by_split"] == {"dev": 0, "train": 7}
+    assert counts["inclusion_by_split"].get("dev:include", 0) == 0
+    assert counts["inclusion_by_split"]["train:include"] == 7
+    assert counts["inclusion_by_split"]["dev:pending"] == 2
+    assert counts["inclusion_by_split"]["train:pending"] == 1
+
+    manifest_by_id = {row["clip_id"]: row for row in plan["manifest"]}
+    assert manifest_by_id["teacher_plain"]["split"] == "train"
+    dispositions_by_id = {row["clip_id"]: row for row in plan["dispositions"]}
+    assert dispositions_by_id["teacher_plain"]["split"] == "train"
+    assert dispositions_by_id["game_review"]["split"] == "dev"
+    assert dispositions_by_id["game_unreviewed"]["split"] == "train"
+    for clip_id, row in manifest_by_id.items():
+        if clip_id != "teacher_plain":
+            assert row["split"] == source_manifest[clip_id]["split"]
+
+    split = plan["split"]
+    assert split["source_distribution"] == {"dev": 3, "train": 7}
+    assert split["included_distribution"] == {"dev": 0, "train": 7}
+    assert split["excluded_distribution"] == {"dev": 0, "train": 0}
+    assert split["pending_distribution"] == {"dev": 2, "train": 1}
+    assert split["included"]["dev"] == []
+    assert split["included"]["train"] == [
+        row["clip_id"] for row in plan["manifest"] if row["split"] == "train"
+    ]
+    assert "teacher_plain" in split["included"]["train"]
+    assert split["split_overrides"] == {"teacher_plain": {"from": "dev", "to": "train"}}
+
+    included_ids = {row["clip_id"] for row in plan["manifest"]}
+    expected_included_train_s = round(
+        sum(source_manifest[clip_id]["duration_s"] for clip_id in included_ids), 6
+    )
+    assert plan["durations"]["included_by_split_s"] == {
+        "dev": 0.0,
+        "train": pytest.approx(expected_included_train_s, abs=1e-5),
+    }
+    assert plan["durations"]["source_total_s"] == pytest.approx(
+        sum(row["duration_s"] for row in source_manifest.values()), abs=1e-5
+    )
+
+    result = derive.write_derived_run(plan, tmp_path / "runs", run_id="derived_split")
+    derived_dir = result["run_dir"]
+    manifest = {row["clip_id"]: row for row in _rows(derived_dir / "manifest.jsonl")}
+    assert manifest["teacher_plain"]["split"] == "train"
+    dispositions = {row["clip_id"]: row for row in _rows(derived_dir / "dispositions.jsonl")}
+    assert dispositions["teacher_plain"]["split"] == "train"
+    assert dispositions["game_review"]["split"] == "dev"
+    split_json = json.loads((derived_dir / "split.json").read_text(encoding="utf-8"))
+    assert split_json["split_overrides"] == {"teacher_plain": {"from": "dev", "to": "train"}}
+    assert split_json["included_distribution"] == {"dev": 0, "train": 7}
+    assert split_json["included"]["dev"] == []
+    assert "teacher_plain" in split_json["included"]["train"]
+    meta = json.loads((derived_dir / "run.json").read_text(encoding="utf-8"))
+    assert meta["counts"]["included_by_split"] == {"dev": 0, "train": 7}
+    assert meta["counts"]["inclusion_by_split"]["train:include"] == 7
+    assert meta["durations_s"]["included_by_split_s"]["dev"] == 0.0
+    assert meta["durations_s"]["included_by_split_s"]["train"] == pytest.approx(
+        expected_included_train_s, abs=1e-5
+    )
+    policy_json = json.loads((derived_dir / "policy.json").read_text(encoding="utf-8"))
+    assert policy_json["split_overrides"] == {"teacher_plain": "train"}
+    report = (derived_dir / "report.md").read_text(encoding="utf-8")
+    assert "policy.split_overrides" in report
+    assert "teacher_plain" in report and "dev→train" in report
+    assert "Train/dev для всех включённых клипов совпадают с исходными" not in report
+
+    reverse_policy = _write_policy(
+        tmp_path, name="policy_split_reverse.json", split_overrides={"game_keep": "dev"}
+    )
+    reverse_plan = derive.build_derivation(source_dir, reverse_policy)
+    assert reverse_plan["counts"]["included_by_split"] == {"dev": 2, "train": 5}
+    assert reverse_plan["split"]["split_overrides"] == {
+        "game_keep": {"from": "train", "to": "dev"}
+    }
+    reverse_manifest = {row["clip_id"]: row for row in reverse_plan["manifest"]}
+    assert reverse_manifest["game_keep"]["split"] == "dev"
+    assert "game_keep" in reverse_plan["split"]["included"]["dev"]
+
+
+def test_split_override_validation_errors(tmp_path: Path) -> None:
+    source_dir, _ = _make_source_run(tmp_path)
+    base = json.loads(_write_policy(tmp_path, name="split_base.json").read_text(encoding="utf-8"))
+    bad_ref = tmp_path / "split_bad_ref.json"
+    for split_overrides, expected in (
+        ({"missing_clip": "train"}, "unknown clip_id"),
+        ({"game_review": "train"}, "requires an included clip"),
+    ):
+        data = copy.deepcopy(base)
+        data["split_overrides"] = split_overrides
+        bad_ref.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        with pytest.raises(derive.DeriveError, match=expected):
+            derive.build_derivation(source_dir, bad_ref)
+
+    excluded_data = copy.deepcopy(base)
+    excluded_data["verdict_rules"] = {
+        "keep": "include",
+        "fix_text": "include",
+        "review": "pending",
+        "exclude_candidate": "exclude",
+        "regenerate": "pending",
+        "unreviewed": "pending",
+    }
+    excluded_data["split_overrides"] = {"game_exclude": "train"}
+    bad_ref.write_text(json.dumps(excluded_data, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(derive.DeriveError, match="requires an included clip"):
+        derive.build_derivation(source_dir, bad_ref)
+
+    separate_data = copy.deepcopy(base)
+    separate_data["verdict_rules"] = {
+        "keep": "include",
+        "fix_text": "include",
+        "review": "separate_pool:review_pool",
+        "exclude_candidate": "pending",
+        "regenerate": "pending",
+        "unreviewed": "pending",
+    }
+    separate_data["split_overrides"] = {"game_review": "train"}
+    bad_ref.write_text(json.dumps(separate_data, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(derive.DeriveError, match="requires an included clip"):
+        derive.build_derivation(source_dir, bad_ref)
+
+    bad_type = tmp_path / "split_bad_type.json"
+    type_data = copy.deepcopy(base)
+    type_data["split_overrides"] = ["teacher_plain"]
+    bad_type.write_text(json.dumps(type_data, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(derive.DeriveError, match="policy.split_overrides must be a table/object"):
+        derive.load_policy(bad_type)
+
+    bad_target = tmp_path / "split_bad_target.json"
+    target_data = copy.deepcopy(base)
+    target_data["split_overrides"] = {"teacher_plain": "val"}
+    bad_target.write_text(json.dumps(target_data, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(derive.DeriveError, match="must be 'train' or 'dev'"):
+        derive.load_policy(bad_target)
+
+
+def test_split_overrides_absent_and_empty_preserve_source_split(tmp_path: Path) -> None:
+    source_dir, _ = _make_source_run(tmp_path)
+    source_manifest = {row["clip_id"]: row for row in _rows(tmp_path / "dataset" / "manifest.jsonl")}
+    absent_path = _write_policy(tmp_path, name="split_absent.json")
+    empty_path = _write_policy(tmp_path, name="split_empty.json", split_overrides={})
+    absent_plan = derive.build_derivation(source_dir, absent_path)
+    empty_plan = derive.build_derivation(source_dir, empty_path)
+    for plan in (absent_plan, empty_plan):
+        assert plan["policy"]["split_overrides"] == {}
+        assert plan["split"]["source_distribution"] == {"dev": 3, "train": 7}
+        assert plan["split"]["included_distribution"] == {"dev": 1, "train": 6}
+        assert "split_overrides" not in plan["split"]
+        assert plan["counts"]["included_by_split"] == {"dev": 1, "train": 6}
+        for row in plan["manifest"]:
+            assert row["split"] == source_manifest[row["clip_id"]]["split"]
+        for row in plan["dispositions"]:
+            assert row["split"] == source_manifest[row["clip_id"]]["split"]
+    for key in ("manifest", "dispositions", "split", "counts", "durations"):
+        assert absent_plan[key] == empty_plan[key]
+
+    result = derive.write_derived_run(empty_plan, tmp_path / "runs", run_id="derived_no_override")
+    derived_dir = result["run_dir"]
+    split_data = json.loads((derived_dir / "split.json").read_text(encoding="utf-8"))
+    assert "split_overrides" not in split_data
+    policy_json = json.loads((derived_dir / "policy.json").read_text(encoding="utf-8"))
+    assert policy_json["split_overrides"] == {}
+    report = (derived_dir / "report.md").read_text(encoding="utf-8")
+    assert "policy.split_overrides" not in report
+    assert "Явные split overrides" not in report
+    assert "Train/dev для всех включённых клипов совпадают с исходными" in report
+
+    toml_path = tmp_path / "split_policy.toml"
+    toml_path.write_text(
+        'schema_version = 1\n[split_overrides]\n"clip_one" = "train"\n', encoding="utf-8"
+    )
+    policy, _ = derive.load_policy(toml_path)
+    assert policy["split_overrides"] == {"clip_one": "train"}
+    toml_path.write_text(
+        'schema_version = 1\n[split_overrides]\n"clip_one" = "test"\n', encoding="utf-8"
+    )
+    with pytest.raises(derive.DeriveError, match="must be 'train' or 'dev'"):
+        derive.load_policy(toml_path)
+
+
 def test_derive_rejects_unknown_decision_clip_and_bad_manifest_metadata(tmp_path: Path) -> None:
     source_dir, _ = _make_source_run(tmp_path)
     policy_path = _write_policy(tmp_path)
@@ -892,8 +1088,8 @@ def test_real_run_read_only_counts_and_overrides() -> None:
     assert counts["separate_pool"] == 0
     assert counts["by_source"] == {"game": 397, "teacher": 1200}
     assert counts["included_by_source"] == {"game": 305, "teacher": 1200}
-    assert counts["source_by_split"] == {"dev": 160, "train": 1437}
-    assert counts["included_by_split"] == {"dev": 147, "train": 1358}
+    assert counts["source_by_split"] == {"dev": 159, "train": 1438}
+    assert counts["included_by_split"] == {"dev": 146, "train": 1359}
     assert counts["pending_by_reason"] == {
         "pending_owner_decision_exclude_candidate": 17,
         "pending_owner_decision_review": 75,

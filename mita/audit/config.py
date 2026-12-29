@@ -15,7 +15,7 @@ TECHNICAL_ALGO_VERSION = "technical-v2"
 TEXT_ALGO_VERSION = "text-v1"
 DUPLICATES_ALGO_VERSION = "duplicates-v1"
 
-EXPECTED_MANIFEST_SHA256 = "0e5c7cfb5c9c0146ccd82f6fb71a1449b1a9e294a0242fe086aa74033250711b"
+EXPECTED_MANIFEST_SHA256 = "652321d93727d6a036efa7f1de80a29731b45c71435b27b796a6485c26ac74a1"
 
 # id -> default, unit, kind, description. All thresholds are provisional until
 # calibrated against listened samples (see docs/omnivoice-mita-v2-data-quality.md).

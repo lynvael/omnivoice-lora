@@ -46,6 +46,7 @@ DERIVED_RUN_FILES = {
 }
 VERDICT_KEYS = ("keep", "fix_text", "review", "exclude_candidate", "regenerate", "unreviewed")
 ALLOWED_ACTIONS = frozenset({"include", "exclude", "pending", "separate_pool"})
+ALLOWED_SPLITS = frozenset({"train", "dev"})
 _SEPARATE_POOL_RE = re.compile(r"^separate_pool:([A-Za-z0-9][A-Za-z0-9._-]*)$")
 _CLASS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _CLIP_ID_RE = re.compile(r"^[^\x00-\x1f/\\]+$")
@@ -98,6 +99,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     },
     "text_overrides": {},
     "clip_overrides": {},
+    "split_overrides": {},
     "notes": {},
 }
 
@@ -327,6 +329,20 @@ def resolve_policy(raw: Any) -> dict[str, Any]:
             cid = _validate_clip_id(clip_id, "clip_overrides key")
             resolved_clip_overrides[cid] = _validate_action(action, f"clip_overrides.{cid}")
         policy["clip_overrides"] = resolved_clip_overrides
+
+    if "split_overrides" in raw:
+        split_overrides = raw["split_overrides"]
+        if not isinstance(split_overrides, dict):
+            raise DeriveError("policy.split_overrides must be a table/object")
+        resolved_split_overrides: dict[str, str] = {}
+        for clip_id, target_split in split_overrides.items():
+            cid = _validate_clip_id(clip_id, "split_overrides key")
+            if not isinstance(target_split, str) or target_split not in ALLOWED_SPLITS:
+                raise DeriveError(
+                    f"split_overrides[{cid!r}] must be 'train' or 'dev', got {target_split!r}"
+                )
+            resolved_split_overrides[cid] = target_split
+        policy["split_overrides"] = resolved_split_overrides
 
     if "notes" in raw:
         notes = raw["notes"]
@@ -666,6 +682,9 @@ def build_derivation(source_dir: Path, policy_path: Path) -> dict[str, Any]:
     for clip_id in policy["text_overrides"]:
         if clip_id not in manifest_req:
             raise DeriveError(f"policy.text_overrides references unknown clip_id {clip_id!r}")
+    for clip_id in policy["split_overrides"]:
+        if clip_id not in manifest_req:
+            raise DeriveError(f"policy.split_overrides references unknown clip_id {clip_id!r}")
 
     # Validate text overrides against the latest manual decisions.
     for clip_id, spec in policy["text_overrides"].items():
@@ -783,6 +802,7 @@ def build_derivation(source_dir: Path, policy_path: Path) -> dict[str, Any]:
         "excluded": {"train": [], "dev": []},
         "pending": {"train": [], "dev": []},
     }
+    applied_split_overrides: dict[str, dict[str, str]] = {}
     used_excluded_classes: set[str] = set(policy["excluded_classes"])
 
     for row in manifest_rows:
@@ -848,6 +868,16 @@ def build_derivation(source_dir: Path, policy_path: Path) -> dict[str, Any]:
                         reason = f"manual_{verdict_key}_include"
                 else:
                     reason = f"policy_{verdict_key}_{inclusion}"
+
+        split_override = policy["split_overrides"].get(clip_id)
+        if split_override is not None:
+            if inclusion != "include":
+                raise DeriveError(
+                    f"{clip_id}: split override requires an included clip, "
+                    f"got inclusion {inclusion!r}"
+                )
+            applied_split_overrides[clip_id] = {"from": split, "to": split_override}
+            split = split_override
 
         override = effective_overrides.get(clip_id)
         if override is not None and inclusion != "include":
@@ -1020,7 +1050,10 @@ def build_derivation(source_dir: Path, policy_path: Path) -> dict[str, Any]:
             })
 
     # Normalize split lists for every split present in the source, preserving train/dev order.
-    all_splits = sorted({split for _source, split in source_split_counts})
+    all_splits = sorted(
+        {split for _source, split in source_split_counts}
+        | {info["to"] for info in applied_split_overrides.values()}
+    )
     source_split_distribution = {
         split: sum(count for (_source, s), count in source_split_counts.items() if s == split)
         for split in all_splits
@@ -1046,7 +1079,14 @@ def build_derivation(source_dir: Path, policy_path: Path) -> dict[str, Any]:
         }
         for pool_name, items in sorted(separate_pool_by_name.items())
     }
-    split_data = {
+    split_note = (
+        "Existing train/dev assignments are preserved without re-splitting or dev compensation; "
+        "excluded dev clips are listed separately for diagnostics only; separate_pool clips are "
+        "neither included in manifest nor counted as excluded."
+    )
+    if applied_split_overrides:
+        split_note += " Policy split_overrides explicitly move listed included clips."
+    split_data: dict[str, Any] = {
         "schema_version": 1,
         "preserve_split": True,
         "dev_compensation": False,
@@ -1063,12 +1103,12 @@ def build_derivation(source_dir: Path, policy_path: Path) -> dict[str, Any]:
         },
         "excluded_dev": split_lists["excluded"].get("dev", []),
         "pending_game_dev_count": pending_by_source_split[("game", "dev")],
-        "note": (
-            "Existing train/dev assignments are preserved without re-splitting or dev compensation; "
-            "excluded dev clips are listed separately for diagnostics only; separate_pool clips are "
-            "neither included in manifest nor counted as excluded."
-        ),
+        "note": split_note,
     }
+    if applied_split_overrides:
+        split_data["split_overrides"] = {
+            clip_id: dict(info) for clip_id, info in sorted(applied_split_overrides.items())
+        }
 
     text_overrides_out = sorted(
         manual_entries + rule_entries,
@@ -1412,10 +1452,21 @@ def _render_report(plan: dict[str, Any], run_meta: dict[str, Any]) -> str:
         "dev не компенсируется."
     )
     lines.append("")
-    lines.append(
-        "- Train/dev для всех включённых клипов совпадают с исходными; "
-        "train/dev не пересеваются."
-    )
+    split_overrides = split.get("split_overrides") or {}
+    if split_overrides:
+        override_desc = ", ".join(
+            f"`{clip_id}` {info['from']}→{info['to']}"
+            for clip_id, info in sorted(split_overrides.items())
+        )
+        lines.append(
+            f"- Явные split overrides (`policy.split_overrides`): {len(split_overrides)} клипов "
+            f"({override_desc}); train/dev не пересеваются, кроме перечисленных переопределений."
+        )
+    else:
+        lines.append(
+            "- Train/dev для всех включённых клипов совпадают с исходными; "
+            "train/dev не пересеваются."
+        )
     lines.append("")
 
     lines.append("## 3. Pending (ожидают решения владельца 1–3)")
@@ -1791,6 +1842,15 @@ def format_derive_plan(plan: dict[str, Any], target_dir: Path | None = None) -> 
         f"teacher={rule_stats.get('changed_by_source', {}).get('teacher', 0)}); "
         f"records_total={counts['text_overrides']['records_total']}"
     )
+    split_overrides = plan["split"].get("split_overrides") or {}
+    if split_overrides:
+        lines.append(
+            "Split overrides: "
+            + ", ".join(
+                f"{clip_id} {info['from']}->{info['to']}"
+                for clip_id, info in sorted(split_overrides.items())
+            )
+        )
     if counts.get("separate_pool", 0):
         lines.append(
             "Separate pool by name: "
