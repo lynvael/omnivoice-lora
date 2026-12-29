@@ -23,7 +23,7 @@ from mita import paths  # noqa: E402
 ROOT = paths.repo_root()
 sys.path.insert(0, str(ROOT))
 
-TRAIN_CONFIG = paths.configs_root() / "train_config_mita.json"
+TRAIN_CONFIG = paths.configs_root() / "train_config_mita_v2_base.json"
 PHRASES = paths.eval_root() / "phrases.jsonl"
 REQUIRED_FILES = ("adapter_config.json", "adapter_model.safetensors", "tokenizer.json", "tokenizer_config.json")
 RESUME_FILES = ("optimizer.bin", "scheduler.bin")

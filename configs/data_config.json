@@ -1,12 +1,12 @@
 {
   "train": [
     {
-      "manifest_path": ["C:/develop/omnivoice-lora/artifacts/derived/omni/shards/train/data.lst"]
+      "manifest_path": ["C:/develop/omnivoice-lora/artifacts/derived/omni_v2/shards/train/data.lst"]
     }
   ],
   "dev": [
     {
-      "manifest_path": ["C:/develop/omnivoice-lora/artifacts/derived/omni/shards/dev/data.lst"]
+      "manifest_path": ["C:/develop/omnivoice-lora/artifacts/derived/omni_v2/shards/dev/data.lst"]
     }
   ]
 }

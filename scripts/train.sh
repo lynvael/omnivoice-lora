@@ -2,7 +2,7 @@
 # Launch OmniVoice LoRA training detached after a config/data/GPU preflight.
 #
 # Usage:
-#   bash scripts/train.sh --smoke|--full|--v3|--clean|--clean-r32 [--resume CKPT] [--force] [--yes]
+#   bash scripts/train.sh --smoke [--resume CKPT] [--force] [--yes]
 #   bash scripts/train.sh -h
 #
 # Runs `python -m mita.train.launch_train` in the vendor venv from the repo
@@ -14,7 +14,7 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=scripts/_common.sh
 . "$SCRIPT_DIR/_common.sh"
 

@@ -1,7 +1,7 @@
 r"""Launch OmniVoice LoRA training detached, after a config/data/GPU preflight.
 
 Usage: vendor\OmniVoice\.venv\Scripts\python.exe mita\train\launch_train.py
-           --smoke|--full|--v3|--clean|--clean-r32 [--dry-run]
+           --smoke [--dry-run]
        (dry-run is the default; --yes launches detached; --data-config PATH overrides the mode's data config).
 """
 
@@ -31,7 +31,6 @@ VENDOR = paths.vendor_root() / "OmniVoice"
 VENV_PY = VENDOR / ".venv" / "Scripts" / "python.exe"
 ACCELERATE = VENDOR / ".venv" / "Scripts" / "accelerate.exe"
 DATA_CONFIG = paths.configs_root() / "data_config.json"
-DATA_CONFIG_V3 = paths.configs_root() / "data_config_v3.json"
 LOGS = paths.logs_root()
 TMP = paths.scratch_root()
 
@@ -40,26 +39,6 @@ MODES = {
         "config": paths.configs_root() / "train_config_smoke.json",
         "data_config": DATA_CONFIG,
         "out": paths.runs_root() / "train" / "mita_smoke",
-    },
-    "full": {
-        "config": paths.configs_root() / "train_config_mita.json",
-        "data_config": DATA_CONFIG,
-        "out": paths.runs_root() / "train" / "mita_v1",
-    },
-    "v3": {
-        "config": paths.configs_root() / "train_config_mita_v3.json",
-        "data_config": DATA_CONFIG_V3,
-        "out": paths.runs_root() / "train" / "mita_v3",
-    },
-    "clean": {
-        "config": paths.configs_root() / "train_config_mita_clean.json",
-        "data_config": DATA_CONFIG_V3,
-        "out": paths.runs_root() / "train" / "mita_clean",
-    },
-    "clean-r32": {
-        "config": paths.configs_root() / "train_config_mita_clean_r32.json",
-        "data_config": DATA_CONFIG_V3,
-        "out": paths.runs_root() / "train" / "mita_clean_r32",
     },
 }
 MIN_FREE_GB = 40.0
@@ -82,31 +61,6 @@ def print_table(rows: list[tuple[str, bool, str]]) -> bool:
 # Frozen finetune contract: a silent fallback to a TrainingConfig default must fail preflight.
 EXPECTED = {
     "smoke": {"steps": 60, "eval_steps": 30, "save_steps": 30},
-    "full": {"steps": 1200, "eval_steps": 100, "save_steps": 100},
-    "v3": {
-        "steps": 1200,
-        "eval_steps": 100,
-        "save_steps": 100,
-        "init_from_checkpoint": "C:/develop/omnivoice-lora/models_warmstart",
-    },
-    "clean": {
-        "steps": 4800,
-        "eval_steps": 100,
-        "save_steps": 400,
-        "init_from_checkpoint": "k2-fsa/OmniVoice",
-        "lora_r": 16,
-        "lora_alpha": 32,
-        "lora_modules_to_save": ["audio_embeddings", "audio_heads"],
-    },
-    "clean-r32": {
-        "steps": 2400,
-        "eval_steps": 100,
-        "save_steps": 400,
-        "init_from_checkpoint": "k2-fsa/OmniVoice",
-        "lora_r": 32,
-        "lora_alpha": 64,
-        "lora_modules_to_save": ["audio_embeddings", "audio_heads"],
-    },
 }
 
 
@@ -317,28 +271,6 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--smoke", action="store_true", help="artifacts/runs/train/mita_smoke + train_config_smoke.json (60 steps)"
     )
-    mode.add_argument(
-        "--full", action="store_true", help="artifacts/runs/train/mita_v1 + train_config_mita.json (1200 steps)"
-    )
-    mode.add_argument(
-        "--v3",
-        action="store_true",
-        help="artifacts/runs/train/mita_v3 + train_config_mita_v3.json + data_config_v3.json",
-    )
-    mode.add_argument(
-        "--clean",
-        action="store_true",
-        help="artifacts/runs/train/mita_clean + train_config_mita_clean.json + data_config_v3.json "
-             "(fresh base, 4800 steps)",
-    )
-    mode.add_argument(
-        "--clean-r32",
-        action="store_true",
-        help=(
-            "artifacts/runs/train/mita_clean_r32 + train_config_mita_clean_r32.json + data_config_v3.json "
-            "(fresh base, r32/alpha64, 2400 steps)"
-        ),
-    )
     ap.add_argument("--resume", metavar="CKPT", help="resume from this checkpoint dir")
     ap.add_argument("--force", action="store_true", help="allow a non-empty output dir")
     ap.add_argument("--config", metavar="PATH", help="override the mode's train config (for testing mutated configs)")
@@ -351,13 +283,7 @@ def build_parser() -> argparse.ArgumentParser:
 def selected_mode(args: argparse.Namespace) -> str:
     if args.smoke:
         return "smoke"
-    if args.full:
-        return "full"
-    if getattr(args, "clean", False):
-        return "clean"
-    if getattr(args, "clean_r32", False):
-        return "clean-r32"
-    return "v3"
+    die("no launch mode selected (only --smoke is available)")
 
 
 def main() -> None:
